@@ -10,6 +10,7 @@ class Settings(BaseSettings):
     fec_api_key: str = ""
     lda_api_key: str = ""
     lda_base_url: str = "https://lda.senate.gov/api/v1"
+    govinfo_api_key: str = ""
     debug: bool = True
     cors_origins: str = "http://localhost:5173"
 

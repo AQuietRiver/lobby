@@ -49,4 +49,8 @@ def _build_description(node: dict) -> str:
         return f"PAC - ${raised:,.0f} raised"
     if node_type == "bill":
         return node.get("title", "")
+    if node_type == "report":
+        return node.get("title", "") or "Congressional report"
+    if node_type == "disclosure":
+        return f"{node.get('filing_year', '')} financial disclosure".strip()
     return node_type or "entity"

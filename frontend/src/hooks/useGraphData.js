@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import axios from 'axios'
 import { MOCK_EDGES, MOCK_NODES } from '../data/mockData.js'
 
-const USE_MOCK = import.meta.env.VITE_USE_MOCK !== 'false'
+const USE_MOCK = import.meta.env.VITE_USE_MOCK === 'true'
 const API_BASE = '/api'
 const MAX_GRAPH_NODES = 100
 
@@ -26,8 +26,12 @@ export function useGraphData() {
             setCatalog({ nodes: MOCK_NODES, edges: MOCK_EDGES })
           }
         } else {
+          const { data } = await axios.get(`${API_BASE}/graph/stats`)
           if (!cancelled) {
-            setCatalog({ nodes: [], edges: [] })
+            setCatalog({
+              nodes: Array.from({ length: data?.node_count || 0 }, (_, index) => ({ id: `catalog-node-${index}` })),
+              edges: Array.from({ length: data?.edge_count || 0 }, (_, index) => ({ id: `catalog-edge-${index}` })),
+            })
           }
         }
       } catch (err) {

@@ -1,8 +1,9 @@
 """
 LobbyTrace FastAPI application entry point.
-Loads the in-memory NetworkX graph from mock data on startup;
-swap load_graph_from_data() for a DB-backed loader once ingestion is wired.
+Prefers rebuilding the in-memory graph from PostgreSQL, with legacy file/mock
+fallbacks to keep local development resilient.
 """
+import asyncio
 import json
 import pathlib
 from contextlib import asynccontextmanager
@@ -12,27 +13,58 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 
 from config import settings
-from database import engine
+from database import AsyncSessionLocal, engine
 from mock_data import MOCK_EDGES, MOCK_NODES
 from routers import analysis, graph, members, organizations, search
-from services.graph_service import load_graph_from_data
+from routers.admin import router as admin_router, refresh_status, trigger_refresh
+from services.graph_service import load_graph_from_data, load_graph_from_db
 
 GRAPH_DATA_PATH = pathlib.Path(__file__).parent / "graph_data.json"
+SOURCE_STATUS_PATH = pathlib.Path(__file__).parent.parent / "data" / "logs" / "source_status.json"
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Use real graph data if the pipeline has been run, otherwise fall back to mock
-    if GRAPH_DATA_PATH.exists():
-        with open(GRAPH_DATA_PATH) as f:
-            gd = json.load(f)
-        load_graph_from_data(gd["nodes"], gd["edges"])
-        print(f"[startup] Loaded real graph: {len(gd['nodes'])} nodes, {len(gd['edges'])} edges")
-    else:
+    loaded = False
+
+    try:
+        counts = await load_graph_from_db(AsyncSessionLocal)
+        if sum(counts.values()) > 0:
+            print(f"[startup] Loaded graph from PostgreSQL: {counts}")
+            loaded = True
+    except Exception as exc:
+        print(f"[startup] DB graph load failed, falling back: {exc}")
+
+    if not loaded and GRAPH_DATA_PATH.exists():
+        with open(GRAPH_DATA_PATH, encoding="utf-8") as file_obj:
+            graph_data = json.load(file_obj)
+        load_graph_from_data(graph_data["nodes"], graph_data["edges"])
+        print(f"[startup] Loaded graph from graph_data.json: {len(graph_data['nodes'])} nodes, {len(graph_data['edges'])} edges")
+        loaded = True
+
+    if not loaded:
         load_graph_from_data(MOCK_NODES, MOCK_EDGES)
-        print("[startup] Using mock data (run data/build_graph.py to load real data)")
+        print("[startup] Using mock data")
+
+    # Schedule daily auto-refresh (runs 24 h after startup, then every 24 h)
+    async def _daily_refresh_loop():
+        from routers.admin import _run_pipeline_and_rebuild
+        while True:
+            await asyncio.sleep(24 * 3600)
+            print("[scheduler] Starting daily data refresh...")
+            await _run_pipeline_and_rebuild(
+                congress=119, fec_cycle=2026, fec_committees=100, votes_per_member=50
+            )
+
+    refresh_task = asyncio.create_task(_daily_refresh_loop())
+
     yield
-    # Cleanup (close DB pool, etc.) would go here
+
+    refresh_task.cancel()
+    try:
+        await refresh_task
+    except asyncio.CancelledError:
+        pass
 
 
 app = FastAPI(
@@ -55,6 +87,7 @@ app.include_router(members.router)
 app.include_router(organizations.router)
 app.include_router(analysis.router)
 app.include_router(search.router)
+app.include_router(admin_router)
 
 
 @app.get("/health")
@@ -67,18 +100,64 @@ async def health():
     except Exception:
         db_ok = False
 
-    cache_dir = pathlib.Path(__file__).parent.parent / "data" / "cache"
-    latest_cache = max(cache_dir.glob("*.json"), key=lambda path: path.stat().st_mtime, default=None)
-    latest_log = max(cache_dir.glob("*.log"), key=lambda path: path.stat().st_mtime, default=None)
+    source_status = {}
+    if SOURCE_STATUS_PATH.exists():
+        try:
+            source_status = json.loads(SOURCE_STATUS_PATH.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            source_status = {}
 
     return {
         "status": "ok" if db_ok else "degraded",
         "version": "0.1.0",
         "database": {"connected": db_ok},
-        "ingestion": {
-            "latest_cache": latest_cache.name if latest_cache else None,
-            "latest_cache_mtime": latest_cache.stat().st_mtime if latest_cache else None,
-            "latest_log": latest_log.name if latest_log else None,
-            "latest_log_mtime": latest_log.stat().st_mtime if latest_log else None,
+        "sources": {
+            "unitedstates_legislators": source_status.get("unitedstates_legislators"),
+            "house_disclosures": source_status.get("house_disclosures"),
+            "govinfo_reports": source_status.get("govinfo_reports"),
         },
     }
+
+
+@app.post("/refresh")
+async def refresh_compat_post(
+    congress: int = 119,
+    fec_cycle: int = 2026,
+    fec_committees: int = 100,
+    votes_per_member: int = 50,
+    wait: bool = False,
+):
+    return await trigger_refresh(
+        congress=congress,
+        fec_cycle=fec_cycle,
+        fec_committees=fec_committees,
+        votes_per_member=votes_per_member,
+        wait=wait,
+    )
+
+
+@app.get("/refresh")
+async def refresh_compat_get():
+    return await refresh_status()
+
+
+@app.post("/refresh-data")
+async def refresh_data_compat(
+    congress: int = 119,
+    fec_cycle: int = 2026,
+    fec_committees: int = 100,
+    votes_per_member: int = 50,
+    wait: bool = False,
+):
+    return await trigger_refresh(
+        congress=congress,
+        fec_cycle=fec_cycle,
+        fec_committees=fec_committees,
+        votes_per_member=votes_per_member,
+        wait=wait,
+    )
+
+
+@app.get("/refresh-data")
+async def refresh_data_status_compat():
+    return await refresh_status()

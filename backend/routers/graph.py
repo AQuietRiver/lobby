@@ -41,6 +41,11 @@ async def get_follow_money(
     return graph_service.get_follow_money(limit=limit, max_nodes=max_nodes)
 
 
+@router.get("/stats")
+async def get_graph_stats():
+    return graph_service.get_graph_stats()
+
+
 @router.get("/shell-corps", response_model=list[ShellCorpPath])
 async def get_shell_corp_chains(
     max_depth: int = Query(default=5, ge=2, le=8),

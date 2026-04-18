@@ -77,3 +77,22 @@ class LobbyistPACLink(TimestampedRelationship, Base):
     pac_id: Mapped[str] = mapped_column(String(64), ForeignKey("pac_committees.id"), index=True)
     role: Mapped[str | None] = mapped_column(String(64))
     filing_date: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class RepresentativeDisclosureLink(TimestampedRelationship, Base):
+    __tablename__ = "representative_disclosure_links"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    representative_id: Mapped[str] = mapped_column(String(64), ForeignKey("representatives.id"), index=True)
+    filing_id: Mapped[str] = mapped_column(String(64), ForeignKey("house_financial_disclosures.filing_id"), index=True)
+    filing_year: Mapped[int] = mapped_column(index=True)
+    pdf_url: Mapped[str] = mapped_column(String(512))
+
+
+class BillReportLink(TimestampedRelationship, Base):
+    __tablename__ = "bill_report_links"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    bill_id: Mapped[str] = mapped_column(String(64), ForeignKey("bills.id"), index=True)
+    package_id: Mapped[str] = mapped_column(String(64), ForeignKey("congressional_reports.package_id"), index=True)
+    report_number: Mapped[str | None] = mapped_column(String(64))

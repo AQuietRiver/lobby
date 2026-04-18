@@ -1,5 +1,13 @@
-from models.entities import Bill, Lobbyist, Organization, PACCommittee, Representative
-from models.relationships import Donation, LobbyingActivity, Ownership, Vote
+from models.entities import (
+    Bill,
+    CongressionalReport,
+    HouseFinancialDisclosure,
+    Lobbyist,
+    Organization,
+    PACCommittee,
+    Representative,
+)
+from models.relationships import Donation, LobbyingActivity, LobbyistPACLink, Ownership, Vote
 
 __all__ = [
     "Lobbyist",
@@ -7,8 +15,11 @@ __all__ = [
     "Representative",
     "Bill",
     "PACCommittee",
+    "HouseFinancialDisclosure",
+    "CongressionalReport",
     "Donation",
     "LobbyingActivity",
     "Vote",
     "Ownership",
+    "LobbyistPACLink",
 ]

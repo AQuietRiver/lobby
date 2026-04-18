@@ -8,6 +8,8 @@ export const NODE_COLORS = {
   pac: '#f97316',
   shell_corp: '#6b7280',
   bill: '#22c55e',
+  report: '#8b5cf6',
+  disclosure: '#14b8a6',
 }
 
 const NODE_RADIUS = {
@@ -17,6 +19,8 @@ const NODE_RADIUS = {
   pac: 16,
   shell_corp: 12,
   bill: 12,
+  report: 11,
+  disclosure: 10,
 }
 
 const EDGE_COLORS = {
@@ -26,6 +30,8 @@ const EDGE_COLORS = {
   OWNS: '#6b7280',
   AFFILIATED_WITH: '#9ca3af',
   FILED_BY: '#f97316',
+  HAS_DISCLOSURE: '#14b8a6',
+  HAS_REPORT: '#8b5cf6',
 }
 
 const TRANSITION_MS = 420
@@ -106,6 +112,7 @@ export default function NetworkGraph({
           .distance((edge) => {
             if (edge.type === 'OWNS' || edge.type === 'AFFILIATED_WITH') return 88
             if (edge.type === 'VOTED_ON') return 168
+            if (edge.type === 'HAS_DISCLOSURE' || edge.type === 'HAS_REPORT') return 106
             return 126
           })
           .strength((edge) => (edge.type === 'OWNS' ? 0.5 : 0.32))
@@ -118,9 +125,7 @@ export default function NetworkGraph({
 
     simRef.current = simulation
 
-    const linkPath = d3.linkHorizontal()
-      .x((point) => point.x)
-      .y((point) => point.y)
+    const linkPath = d3.linkHorizontal().x((point) => point.x).y((point) => point.y)
 
     const edgeSelection = edgeGroup.selectAll('path')
       .data(simEdges, (edge) => edge.id)
@@ -183,10 +188,7 @@ export default function NetworkGraph({
           })
       )
 
-    nodeSelection.transition()
-      .duration(TRANSITION_MS)
-      .ease(d3.easeCubicInOut)
-      .attr('opacity', 1)
+    nodeSelection.transition().duration(TRANSITION_MS).ease(d3.easeCubicInOut).attr('opacity', 1)
 
     nodeSelection.append('circle')
       .attr('class', 'node-glow')
@@ -220,6 +222,17 @@ export default function NetworkGraph({
       .attr('stroke', '#78350f')
       .attr('stroke-width', 1.2)
 
+    nodeSelection.filter((node) => node.type === 'representative' && node.has_financial_disclosures)
+      .append('text')
+      .attr('class', 'node-disclosure-badge')
+      .attr('x', 10)
+      .attr('y', -10)
+      .attr('text-anchor', 'middle')
+      .attr('font-size', 10)
+      .attr('font-weight', 700)
+      .attr('fill', '#f8fafc')
+      .text('$')
+
     const labels = nodeSelection.append('text')
       .attr('class', 'node-label')
       .attr('dy', (node) => -(NODE_RADIUS[node.type] || 12) - 8)
@@ -230,10 +243,7 @@ export default function NetworkGraph({
       .attr('opacity', 0)
       .text((node) => truncateLabel(node.label || node.name, 22))
 
-    labels.transition()
-      .duration(TRANSITION_MS)
-      .ease(d3.easeCubicInOut)
-      .attr('opacity', 0.94)
+    labels.transition().duration(TRANSITION_MS).ease(d3.easeCubicInOut).attr('opacity', 0.94)
 
     nodeSelection
       .on('click', (event, node) => {
@@ -262,7 +272,7 @@ export default function NetworkGraph({
       .on('zoom', (event) => {
         zoomStateRef.current = event.transform
         root.attr('transform', event.transform)
-        updateLabels(labels, simNodes, event.transform.k)
+        updateLabels(labels, event.transform.k)
       })
 
     svg.call(zoom).on('dblclick.zoom', null)
@@ -271,7 +281,7 @@ export default function NetworkGraph({
     simulation.on('tick', () => {
       edgeSelection.attr('d', (edge) => curvedPath(edge.source, edge.target, linkPath))
       nodeSelection.attr('transform', (node) => `translate(${node.x},${node.y})`)
-      updateLabels(labels, simNodes, zoomStateRef.current.k)
+      updateLabels(labels, zoomStateRef.current.k)
     })
 
     resizeObserverRef.current?.disconnect()
@@ -308,13 +318,7 @@ export default function NetworkGraph({
 }
 
 function applyFilters(nodes, edges, filters) {
-  const {
-    entityTypes = [],
-    industries = [],
-    parties = [],
-    states = [],
-    minAmount = null,
-  } = filters
+  const { entityTypes = [], industries = [], parties = [], states = [], minAmount = null } = filters
 
   let filteredNodes = nodes
   if (entityTypes.length) filteredNodes = filteredNodes.filter((node) => entityTypes.includes(node.type))
@@ -336,17 +340,13 @@ function curvedPath(source, target, linkPath) {
   const normalX = -dy / distance
   const normalY = dx / distance
   const curveStrength = Math.min(22, distance * 0.12)
-
   return linkPath({
     source: { x: source.x, y: source.y },
-    target: {
-      x: target.x + normalX * curveStrength,
-      y: target.y + normalY * curveStrength,
-    },
+    target: { x: target.x + normalX * curveStrength, y: target.y + normalY * curveStrength },
   })
 }
 
-function updateLabels(labelSelection, nodes, zoomLevel) {
+function updateLabels(labelSelection, zoomLevel) {
   if (zoomLevel < LABEL_HIDE_ZOOM) {
     labelSelection.attr('display', 'none')
     return
@@ -358,20 +358,10 @@ function updateLabels(labelSelection, nodes, zoomLevel) {
     .attr('font-size', `${Math.max(10, Math.min(16, 11 / zoomLevel + 4))}px`)
     .attr('opacity', (node) => {
       const width = ((node.label || node.name || '').length || 1) * 5.4
-      const box = {
-        left: node.x - width / 2,
-        right: node.x + width / 2,
-        top: node.y - 30,
-        bottom: node.y - 12,
-      }
-
+      const box = { left: node.x - width / 2, right: node.x + width / 2, top: node.y - 30, bottom: node.y - 12 }
       const overlaps = occupied.some((placed) => !(
-        box.right < placed.left ||
-        box.left > placed.right ||
-        box.bottom < placed.top ||
-        box.top > placed.bottom
+        box.right < placed.left || box.left > placed.right || box.bottom < placed.top || box.top > placed.bottom
       ))
-
       if (!overlaps) occupied.push(box)
       return overlaps ? 0 : 0.94
     })
@@ -404,6 +394,7 @@ function showEdgeTooltip(event, edge) {
   if (edge.issue_area) lines.push(`Issue: ${edge.issue_area}`)
   if (edge.position) lines.push(`Vote: ${edge.position}`)
   if (edge.description) lines.push(edge.description)
+  if (edge.url) lines.push(edge.url)
 
   tooltip.innerHTML = lines.join('<br/>')
   tooltip.style.left = `${event.clientX + 14}px`

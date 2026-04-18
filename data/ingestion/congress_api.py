@@ -96,6 +96,30 @@ async def fetch_bill(congress: int, bill_type: str, bill_number: str) -> dict | 
     }
 
 
+async def fetch_bills_by_type(congress: int, bill_type: str, limit: int = 100) -> list[dict]:
+    """Fetch recently-active bills of a specific type sorted by latest action date."""
+    async with httpx.AsyncClient(timeout=30) as client:
+        params = {"api_key": API_KEY, "limit": limit, "sort": "latestAction.actionDate", "direction": "desc"}
+        resp = await client.get(f"{BASE_URL}/bill/{congress}/{bill_type}", params=params)
+        if resp.status_code == 404:
+            return []
+        resp.raise_for_status()
+        bills = resp.json().get("bills", [])
+    return [
+        {
+            "id": f"bill_{congress}_{b.get('type', bill_type)}_{b.get('number')}",
+            "number": f"{b.get('type', bill_type).upper()}{b.get('number', '')}",
+            "title": b.get("title", ""),
+            "status": b.get("latestAction", {}).get("text", ""),
+            "introduced_date": b.get("introducedDate"),
+            "policy_area": b.get("policyArea", {}).get("name"),
+            "congress_session": str(congress),
+            "source": "congress.gov",
+        }
+        for b in bills
+    ]
+
+
 async def fetch_all_bills(congress: int = 118, limit: int = 100) -> list[dict]:
     """Fetch recent bills with basic metadata for bulk ingestion."""
     async with httpx.AsyncClient(timeout=30) as client:

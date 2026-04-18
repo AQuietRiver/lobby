@@ -165,7 +165,7 @@ export default function App() {
                   {graphMeta.subtitle && <div className="graph-hero-subtitle">{graphMeta.subtitle}</div>}
                 </div>
 
-                <div className="graph-toolbar">
+                <div className={`graph-toolbar ${leftPanelOpen ? 'with-left-drawer' : ''} ${rightPanelOpen ? 'with-right-drawer' : ''}`}>
                   <button className="toolbar-btn" title="Recent connections" onClick={loadRecentConnections}>Recent</button>
                   <button className="toolbar-btn" title="Money links" onClick={loadMoneyLinks}>Money</button>
                   <button

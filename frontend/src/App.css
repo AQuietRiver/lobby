@@ -339,11 +339,20 @@ textarea {
 
 .graph-toolbar {
   position: absolute;
-  top: 18px;
+  top: 72px;
   left: 18px;
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   z-index: 12;
+}
+
+.graph-toolbar.with-left-drawer {
+  left: 132px;
+}
+
+.graph-toolbar.with-right-drawer {
+  right: 72px;
 }
 
 .toolbar-btn,
@@ -766,7 +775,7 @@ button {
     position: absolute;
     left: 16px;
     right: 16px;
-    top: 16px;
+    top: 60px;
     justify-content: flex-start;
     flex-wrap: wrap;
   }
