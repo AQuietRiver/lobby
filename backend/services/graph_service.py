@@ -555,7 +555,7 @@ def _subgraph_to_response(subgraph: nx.DiGraph) -> GraphResponse:
         nodes.append(GraphNode(
             id=node_id,
             type=attrs.get("type", "organization"),
-            label=attrs.get("label", attrs.get("name", node_id)),
+            label=attrs.get("label") or attrs.get("name") or node_id,
             data={key: value for key, value in attrs.items() if key not in ("type", "label")},
         ))
 

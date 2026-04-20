@@ -8,10 +8,10 @@ router = APIRouter(prefix="/graph", tags=["graph"])
 
 @router.get("/full", response_model=GraphResponse)
 async def get_full_graph(
-    limit: int = Query(default=100, ge=1, le=100),
+    limit: int = Query(default=2000, ge=1, le=5000),
     offset: int = Query(default=0, ge=0),
 ):
-    """Return a paginated graph slice instead of the full dataset."""
+    """Return a paginated graph slice."""
     return graph_service.get_full_graph(limit=limit, offset=offset)
 
 

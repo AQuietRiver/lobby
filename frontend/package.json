@@ -10,11 +10,12 @@
     "lint": "eslint src --ext .js,.jsx"
   },
   "dependencies": {
-    "d3": "^7.9.0",
     "axios": "^1.7.7",
-    "recharts": "^2.12.7",
+    "d3": "^7.9.0",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "recharts": "^2.12.7",
+    "three": "^0.184.0"
   },
   "devDependencies": {
     "@types/d3": "^7.4.3",

@@ -389,6 +389,92 @@ async def build() -> None:
             "filing_date": filing.get("filing_date") or filing.get("filing_period"),
         })
 
+    # ── Lobbyist → Representative inference via committee/issue-area matching ──
+    # The LDA API only records lobbyist→client_org. We infer lobbyist→rep edges
+    # by matching each filing's issue areas to the committees that oversee those
+    # issues. Representatives who sit on a matching committee are considered
+    # targets of that lobbying effort.
+    ISSUE_TO_COMMITTEE: dict[str, list[str]] = {
+        "defense":                    ["armed services", "intelligence"],
+        "aerospace":                  ["armed services", "science", "transportation"],
+        "health issues":              ["health", "energy and commerce", "labor"],
+        "financial institutions/investments/securities": ["financial services", "banking", "ways and means", "finance"],
+        "taxation/internal revenue code": ["ways and means", "finance", "budget"],
+        "energy/nuclear":             ["energy", "natural resources"],
+        "environment/superfund":      ["environment", "natural resources"],
+        "agriculture":                ["agriculture"],
+        "foreign relations":          ["foreign affairs", "foreign relations"],
+        "trade (domestic/foreign)":   ["ways and means", "finance"],
+        "telecommunications":         ["energy and commerce", "commerce"],
+        "transportation":             ["transportation", "infrastructure"],
+        "education":                  ["education", "labor"],
+        "science/technology":         ["science", "technology"],
+        "budget/appropriations":      ["appropriations", "budget"],
+        "intelligence":               ["intelligence"],
+        "law enforcement/crime/criminal justice": ["judiciary"],
+        "food industry (safety, labeling, etc.)": ["agriculture", "energy and commerce"],
+        "fuel/gas/oil":               ["energy", "natural resources"],
+        "natural resources":          ["natural resources", "environment"],
+        "small business":             ["small business"],
+        "government issues":          ["oversight", "government operations"],
+        "copyright/patent/trademark": ["judiciary"],
+        "computer industry":          ["science", "energy and commerce"],
+        "manufacturing":              ["ways and means", "energy and commerce"],
+        "aviation/airlines/airports": ["transportation"],
+        "disaster planning/emergencies": ["homeland security", "transportation"],
+        "economics/economic development": ["ways and means", "budget"],
+    }
+
+    # Build rep lookup: rep_id -> lowercased committee membership text
+    rep_committee_text: dict[str, str] = {}
+    for _nid, _node in nodes.items():
+        if _node.get("type") != "representative":
+            continue
+        memberships = (
+            _node.get("committee_memberships")
+            or _node.get("data", {}).get("committee_memberships")
+            or []
+        )
+        rep_committee_text[_nid] = " ".join(memberships).lower()
+
+    seen_targets: set[str] = set()
+    targets_edge_count = 0
+    for filing in lda.get("filings", []):
+        _src = (
+            lobbyist_id_by_registrant_id.get(str(filing.get("registrant_id") or ""))
+            or lobbyist_id_by_name.get(str(filing.get("registrant_name") or "").strip().lower())
+        )
+        if not _src:
+            _src = f"lobbyist_{str(filing.get('registrant_name', '')).strip().lower().replace(' ', '_')}"
+        if _src not in nodes:
+            continue
+        issue_areas = [str(a).lower() for a in (filing.get("issue_areas") or []) if a]
+        match_kws: set[str] = set()
+        for ia in issue_areas:
+            for kw in ISSUE_TO_COMMITTEE.get(ia, []):
+                match_kws.add(kw)
+        if not match_kws:
+            continue
+        for _rid, _ctext in rep_committee_text.items():
+            if any(kw in _ctext for kw in match_kws):
+                _ekey = f"{_src}||{_rid}"
+                if _ekey in seen_targets:
+                    continue
+                seen_targets.add(_ekey)
+                edges.append({
+                    "id": f"targets_{edge_id()}",
+                    "source": _src,
+                    "target": _rid,
+                    "type": "TARGETS",
+                    "issue_area": issue_areas[0] if issue_areas else "",
+                    "amount": float(filing.get("income_amount", 0) or filing.get("expenses_amount", 0) or 0),
+                    "filing_date": filing.get("filing_date") or filing.get("filing_period"),
+                })
+                targets_edge_count += 1
+
+    print(f"[build_graph] Lobbyist->Rep TARGETS edges: {targets_edge_count}")
+    # ─────────────────────────────────────────────────────────────────────────
+
     for disclosure in disclosures_cache if isinstance(disclosures_cache, list) else []:
         rep_id = disclosure.get("representative_id")
         if not rep_id or rep_id not in nodes or not disclosure.get("filing_id"):

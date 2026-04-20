@@ -26,6 +26,7 @@ const NODE_RADIUS = {
 const EDGE_COLORS = {
   DONATED_TO: '#3b82f6',
   LOBBIED_FOR: '#ef4444',
+  TARGETS:     '#f97316',
   VOTED_ON: '#22c55e',
   OWNS: '#6b7280',
   AFFILIATED_WITH: '#9ca3af',
@@ -42,6 +43,7 @@ export default function NetworkGraph({
   edges = [],
   filters = {},
   selectedNode = null,
+  centerNodeId = null,
   onNodeClick,
   onNodeHover,
   highlightPath = [],
@@ -90,7 +92,11 @@ export default function NetworkGraph({
     const edgeGroup = root.append('g').attr('class', 'edges')
     const nodeGroup = root.append('g').attr('class', 'nodes')
 
-    const simNodes = visibleNodes.map((node) => ({ ...node }))
+    const simNodes = visibleNodes.map((node) => ({
+      ...node,
+      fx: node.id === centerNodeId ? width / 2 : undefined,
+      fy: node.id === centerNodeId ? height / 2 : undefined,
+    }))
     const nodeById = new Map(simNodes.map((node) => [node.id, node]))
     const simEdges = visibleEdges
       .map((edge) => ({
@@ -102,6 +108,18 @@ export default function NetworkGraph({
 
     if (simRef.current) simRef.current.stop()
 
+    // Pre-position neighbors radially around the center node for a clean spider web start
+    if (centerNodeId) {
+      const neighbors = simNodes.filter(n => n.id !== centerNodeId)
+      const r = Math.min(width, height) * 0.32
+      neighbors.forEach((n, i) => {
+        const angle = (i / neighbors.length) * 2 * Math.PI
+        n.x = width / 2 + Math.cos(angle) * r
+        n.y = height / 2 + Math.sin(angle) * r
+      })
+    }
+
+    const isWeb = !!centerNodeId
     const simulation = d3.forceSimulation(simNodes)
       .velocityDecay(0.28)
       .alphaDecay(0.04)
@@ -110,6 +128,7 @@ export default function NetworkGraph({
         d3.forceLink(simEdges)
           .id((node) => node.id)
           .distance((edge) => {
+            if (isWeb) return 160
             if (edge.type === 'OWNS' || edge.type === 'AFFILIATED_WITH') return 88
             if (edge.type === 'VOTED_ON') return 168
             if (edge.type === 'HAS_DISCLOSURE' || edge.type === 'HAS_REPORT') return 106
@@ -117,11 +136,11 @@ export default function NetworkGraph({
           })
           .strength((edge) => (edge.type === 'OWNS' ? 0.5 : 0.32))
       )
-      .force('charge', d3.forceManyBody().strength(-240).distanceMax(320))
+      .force('charge', d3.forceManyBody().strength(isWeb ? -520 : -240).distanceMax(isWeb ? 500 : 320))
       .force('center', d3.forceCenter(width / 2, height / 2))
-      .force('x', d3.forceX(width / 2).strength(0.04))
-      .force('y', d3.forceY(height / 2).strength(0.04))
-      .force('collision', d3.forceCollide().radius((node) => (NODE_RADIUS[node.type] || 12) + 12).iterations(2))
+      .force('x', d3.forceX(width / 2).strength(isWeb ? 0.01 : 0.04))
+      .force('y', d3.forceY(height / 2).strength(isWeb ? 0.01 : 0.04))
+      .force('collision', d3.forceCollide().radius((node) => (NODE_RADIUS[node.type] || 12) + (isWeb ? 18 : 12)).iterations(2))
 
     simRef.current = simulation
 
@@ -300,7 +319,7 @@ export default function NetworkGraph({
       simulation.stop()
       resizeObserverRef.current?.disconnect()
     }
-  }, [visibleNodes, visibleEdges, selectedNode, highlightSet, onNodeClick, onNodeHover])
+  }, [visibleNodes, visibleEdges, selectedNode, centerNodeId, highlightSet, onNodeClick, onNodeHover])
 
   useEffect(() => {
     if (!graphRef.current) return
