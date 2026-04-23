@@ -1,55 +1,66 @@
 # LobbyTrace
 
-LobbyTrace is a graph-based political influence tracker for tracing relationships between organizations, lobbying firms, PACs, representatives, and bills.
+LobbyTrace is a graph-based application for analyzing relationships between organizations, lobbying firms, PACs, congressional representatives, and legislation.
 
-The project combines live data from Congress.gov, the FEC, Senate LDA, GovTrack, and a local OpenSecrets lobbying export. The backend builds a unified graph artifact, and the frontend provides multiple ways to inspect that graph at overview and node-detail levels.
+The system ingests public political data, compiles it into a unified graph, and exposes that graph through a FastAPI backend and a React frontend.
 
-## Stack
+## Architecture
 
-- Backend: FastAPI, NetworkX
-- Frontend: React, Vite
-- Data build: Python pipeline plus graph compiler
+- `backend/`: FastAPI application, graph services, API routes, and schemas
+- `frontend/`: React and Vite client application
+- `data/`: ingestion pipeline, graph build logic, and local cache artifacts
 
-## Core Capabilities
+## Technology Stack
 
-- Flow and network views for large-scale graph exploration
-- Money tracing across donations, PAC transfers, and lobbying payments
-- Representative to bill vote links
-- Lobbyist and organization to bill links
-- Side-panel inspection of node relationships and source metadata
-- Search and focused neighborhood exploration
+- Python
+- FastAPI
+- NetworkX
+- React
+- Vite
 
 ## Data Sources
 
-| Source | Coverage |
-|---|---|
-| Congress.gov | Members and bills |
-| GovTrack | Member vote records |
-| FEC | Committee records, itemized donations, PAC transfers |
-| Senate LDA | Registrations and lobbying filings |
-| OpenSecrets local export | Filing-level lobbying issues, named lobbyists, and exact bill references |
+LobbyTrace integrates data from the following sources:
 
-## OpenSecrets Local Dataset
+- Congress.gov for member and bill data
+- GovTrack for member voting records
+- FEC for committee records, donations, and PAC transfers
+- Senate LDA for registrations and lobbying filings
+- OpenSecrets local exports for filing-level lobbying issues, named lobbyists, and exact bill references
 
-The graph builder can enrich lobbying records from a local OpenSecrets export stored in `Lobbyist info/`.
+## Repository Layout
 
-Expected files:
+```text
+backend/
+frontend/
+data/
+docs/
+```
 
-- `lob_lobbying.txt`
-- `lob_issue.txt`
-- `lob_bills.txt`
-- `lob_lobbyist.txt`
+## Prerequisites
 
-This dataset is intentionally not committed to the repository. It is large, local-only input used during graph compilation.
+- Python 3.11 or later
+- Node.js 18 or later
+- npm
 
-## Running The App
+## Configuration
+
+Set environment variables in `backend/.env`.
+
+```env
+CONGRESS_API_KEY=
+FEC_API_KEY=
+LDA_API_KEY=
+GOVINFO_API_KEY=
+```
+
+## Installation
 
 Backend:
 
 ```bash
 cd backend
 pip install -r requirements.txt
-uvicorn main:app --reload --port 8000
 ```
 
 Frontend:
@@ -57,22 +68,31 @@ Frontend:
 ```bash
 cd frontend
 npm install
+```
+
+## Running The Application
+
+Start the backend:
+
+```bash
+cd backend
+uvicorn main:app --reload --port 8000
+```
+
+Start the frontend:
+
+```bash
+cd frontend
 npm run dev
 ```
 
-Frontend default URL:
+Default local endpoints:
 
-```text
-http://localhost:5173
-```
+- Frontend: `http://localhost:5173`
+- Backend API: `http://localhost:8000`
+- API documentation: `http://localhost:8000/docs`
 
-Backend API docs:
-
-```text
-http://localhost:8000/docs
-```
-
-## Building Data
+## Data Pipeline
 
 Run the ingestion pipeline:
 
@@ -87,21 +107,30 @@ Compile the graph artifact:
 python build_graph.py
 ```
 
-This writes:
+The graph compiler writes the generated dataset to:
 
 ```text
 backend/graph_data.json
 ```
 
-The current graph build includes:
+This file is generated output and should not be treated as a source file.
 
-- FEC Schedule A donor to PAC money edges
-- PAC transfer edges from Schedule B data
-- Organization to lobbyist payment flow edges
-- Lobbyist and organization to bill links from both inferred and exact filing sources
-- Historical bill nodes when OpenSecrets references bills outside the live Congress bill set
+## OpenSecrets Local Input
 
-## Key Endpoints
+If the `Lobbyist info/` directory is present, `data/build_graph.py` will use the local OpenSecrets export to enrich the graph with additional lobbying metadata and exact filing-to-bill references.
+
+Expected files include:
+
+- `lob_lobbying.txt`
+- `lob_issue.txt`
+- `lob_bills.txt`
+- `lob_lobbyist.txt`
+
+These files are intentionally excluded from version control.
+
+## API Endpoints
+
+Primary graph endpoints:
 
 - `GET /api/graph/full`
 - `GET /api/graph/node/{node_id}`
@@ -111,16 +140,30 @@ The current graph build includes:
 - `GET /api/graph/money-trail-details`
 - `GET /api/graph/stats`
 
+## Current Graph Model
+
+The current graph build includes:
+
+- donor to PAC contribution edges
+- PAC transfer edges
+- organization to lobbyist payment edges
+- lobbyist to organization service edges
+- representative to bill vote edges
+- inferred and exact lobbying-to-bill edges
+- historical bill nodes when referenced by source data outside the active live bill set
+
 ## Frontend Views
 
-- Filter screen for category entry points
-- Flow overview for lane-based large-scale graph reading
-- Optional sphere view for 3D inspection
-- Focused network view for node neighborhoods
-- Side detail panel for connections, bills, OpenSecrets issue metadata, and named lobbyists
+The frontend currently includes:
+
+- category-based entry filtering
+- flow overview for large graph inspection
+- sphere overview as an alternate visualization
+- focused neighborhood view for selected entities
+- side-panel detail inspection for node relationships and source metadata
 
 ## Notes
 
-- The frontend loads the graph in paged requests to stay within backend API limits.
-- The OpenSecrets export currently contributes exact filing and bill evidence for historical lobbying records, especially from the 118th Congress data present in the local dump.
-- `backend/graph_data.json` is generated output and is not committed.
+- The frontend loads graph data in paged requests to stay within backend API limits.
+- The OpenSecrets local export currently supplements live data with historical filing references where available.
+- `backend/graph_data.json` is generated locally and is not committed.
