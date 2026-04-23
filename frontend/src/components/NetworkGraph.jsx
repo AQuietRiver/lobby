@@ -25,7 +25,10 @@ const NODE_RADIUS = {
 
 const EDGE_COLORS = {
   DONATED_TO: '#3b82f6',
+  PAID_TO_LOBBY: '#f59e0b',
   LOBBIED_FOR: '#ef4444',
+  INFLUENCES_BILL: '#22c55e',
+  BACKS_BILL: '#84cc16',
   TARGETS:     '#f97316',
   VOTED_ON: '#22c55e',
   OWNS: '#6b7280',

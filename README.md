@@ -1,112 +1,126 @@
 # LobbyTrace
 
-Political influence tracker mapping financial relationships between lobbyists, shell companies, PAC donations, and congressional voting records — powered by live data from Congress.gov, FEC, Senate LDA, and GovTrack.
+LobbyTrace is a graph-based political influence tracker for tracing relationships between organizations, lobbying firms, PACs, representatives, and bills.
 
-## Quick Start
+The project combines live data from Congress.gov, the FEC, Senate LDA, GovTrack, and a local OpenSecrets lobbying export. The backend builds a unified graph artifact, and the frontend provides multiple ways to inspect that graph at overview and node-detail levels.
 
-**Double-click `start.bat`** — the launcher GUI opens, kills any stale localhost processes, starts backend + frontend, and opens the browser automatically.
+## Stack
 
-Or manually:
+- Backend: FastAPI, NetworkX
+- Frontend: React, Vite
+- Data build: Python pipeline plus graph compiler
 
-```bash
-# Backend
-cd backend && pip install -r requirements.txt
-uvicorn main:app --reload --port 8000
+## Core Capabilities
 
-# Frontend
-cd frontend && npm install && npm run dev
-```
-
-Open http://localhost:5173
-
-## Launcher GUI
-
-`launcher.pyw` is a Tkinter desktop app that manages the full stack:
-
-- **Status dots** — live backend / frontend health indicators
-- **Open Browser** — opens http://localhost:5173
-- **Restart** — kills ports 8000 & 5173, restarts both services cleanly
-- **Refresh Data** — triggers a full live data pipeline run and hot-reloads the graph without restarting the server; polls `/admin/status` and shows node/edge counts when done
-
-## Features
-
-- **Force-directed graph** — D3.js network of lobbyists, orgs, PACs, representatives, and bills
-- **Shell corp chains** — detect and trace multi-hop LLC ownership up to 5 degrees
-- **Money trail** — follow donations through intermediary entities to final recipients
-- **Vote edges** — representatives linked to bills they voted for/against (live 2025–2026 data)
-- **PAC disbursements** — Schedule B transfers from PACs to candidates and other committees
-- **Trend analysis** — donation timeline, voting correlations, anomaly detection
-- **Influence scores** — weighted composite of donations, vote alignment, and lobbying spend
-- **Live data refresh** — `POST /admin/refresh` re-runs the full pipeline and hot-reloads in-memory graph
+- Flow and network views for large-scale graph exploration
+- Money tracing across donations, PAC transfers, and lobbying payments
+- Representative to bill vote links
+- Lobbyist and organization to bill links
+- Side-panel inspection of node relationships and source metadata
+- Search and focused neighborhood exploration
 
 ## Data Sources
 
-| Source | Data | API |
-|---|---|---|
-| Congress.gov | Members, bills by type (HR/S/HRes/SRes/HJRes/SJRes) | `CONGRESS_API_KEY` |
-| FEC | Super PACs, hybrid PACs, itemized donations (Sched A), disbursements to candidates (Sched B) | `FEC_API_KEY` |
-| Senate LDA | Lobbyist registrations, quarterly lobbying filings (2024–2025) | `LDA_API_KEY` |
-| GovTrack | Per-member voting records for the 119th Congress (2025–2026) | free, no key |
-
-## Graph Stats (after a full pipeline run)
-
-| | Count |
+| Source | Coverage |
 |---|---|
-| Nodes | ~1,745 |
-| Edges | ~3,441 |
-| Vote edges (VOTED_FOR / VOTED_AGAINST) | ~2,864 |
-| PAC transfer edges (DONATED_TO) | ~577 |
-| Representatives | 250 (current members) |
-| Bills | 700+ across all types |
-| PAC committees | 150 |
+| Congress.gov | Members and bills |
+| GovTrack | Member vote records |
+| FEC | Committee records, itemized donations, PAC transfers |
+| Senate LDA | Registrations and lobbying filings |
+| OpenSecrets local export | Filing-level lobbying issues, named lobbyists, and exact bill references |
 
-## Data Pipeline
+## OpenSecrets Local Dataset
+
+The graph builder can enrich lobbying records from a local OpenSecrets export stored in `Lobbyist info/`.
+
+Expected files:
+
+- `lob_lobbying.txt`
+- `lob_issue.txt`
+- `lob_bills.txt`
+- `lob_lobbyist.txt`
+
+This dataset is intentionally not committed to the repository. It is large, local-only input used during graph compilation.
+
+## Running The App
+
+Backend:
 
 ```bash
-# Full refresh (119th Congress, 2026 FEC cycle)
+cd backend
+pip install -r requirements.txt
+uvicorn main:app --reload --port 8000
+```
+
+Frontend:
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+Frontend default URL:
+
+```text
+http://localhost:5173
+```
+
+Backend API docs:
+
+```text
+http://localhost:8000/docs
+```
+
+## Building Data
+
+Run the ingestion pipeline:
+
+```bash
 cd data
 python pipeline.py --congress=119 --fec-cycle=2026 --fec-committees=100 --votes-per-member=50
+```
 
-# Then rebuild graph_data.json
+Compile the graph artifact:
+
+```bash
 python build_graph.py
 ```
 
-Or via the API (hot-reloads without server restart):
+This writes:
 
-```bash
-curl -X POST http://localhost:8000/admin/refresh
-curl http://localhost:8000/admin/status   # poll for progress
+```text
+backend/graph_data.json
 ```
 
-The backend auto-refreshes data every 24 hours when running.
+The current graph build includes:
 
-### Pipeline flags
+- FEC Schedule A donor to PAC money edges
+- PAC transfer edges from Schedule B data
+- Organization to lobbyist payment flow edges
+- Lobbyist and organization to bill links from both inferred and exact filing sources
+- Historical bill nodes when OpenSecrets references bills outside the live Congress bill set
 
-| Flag | Default | Description |
-|---|---|---|
-| `--congress` | 119 | Congress session number |
-| `--fec-cycle` | 2026 | FEC election cycle year |
-| `--fec-committees` | 100 | Number of PAC committees to pull |
-| `--votes-per-member` | 50 | Recent votes to fetch per member |
-| `--congress-only` | — | Skip FEC and LDA |
-| `--fec-only` | — | Skip Congress and LDA |
-| `--lda-only` | — | Skip Congress and FEC |
+## Key Endpoints
 
-## API Keys
+- `GET /api/graph/full`
+- `GET /api/graph/node/{node_id}`
+- `GET /api/graph/recent-connections`
+- `GET /api/graph/follow-money`
+- `GET /api/graph/money-trail`
+- `GET /api/graph/money-trail-details`
+- `GET /api/graph/stats`
 
-Set these in `backend/.env`:
+## Frontend Views
 
-```env
-CONGRESS_API_KEY=...   # https://api.congress.gov/sign-up/
-FEC_API_KEY=...        # https://api.open.fec.gov/developers/
-LDA_API_KEY=...        # https://lda.senate.gov/api/v1/
-GOVINFO_API_KEY=...    # https://api.govinfo.gov/ (optional)
-```
+- Filter screen for category entry points
+- Flow overview for lane-based large-scale graph reading
+- Optional sphere view for 3D inspection
+- Focused network view for node neighborhoods
+- Side detail panel for connections, bills, OpenSecrets issue metadata, and named lobbyists
 
-GovTrack requires no API key.
+## Notes
 
-## See Also
-
-- [docs/setup.md](docs/setup.md) — Full setup, DB config, API key registration
-- [docs/api.md](docs/api.md) — API reference
-- Backend Swagger UI: http://localhost:8000/docs
+- The frontend loads the graph in paged requests to stay within backend API limits.
+- The OpenSecrets export currently contributes exact filing and bill evidence for historical lobbying records, especially from the 118th Congress data present in the local dump.
+- `backend/graph_data.json` is generated output and is not committed.

@@ -9,6 +9,7 @@ import asyncio
 import glob
 import json
 import os
+import re
 import sys
 import uuid
 from pathlib import Path
@@ -24,6 +25,7 @@ if str(BACKEND_ROOT) not in sys.path:
 load_dotenv(BACKEND_ROOT / ".env")
 
 CACHE_DIR = PROJECT_ROOT / "data" / "cache"
+OPENSECRETS_DIR = PROJECT_ROOT / "Lobbyist info"
 OUT_PATH = BACKEND_ROOT / "graph_data.json"
 FEC_API_KEY = os.getenv("FEC_API_KEY", "")
 
@@ -42,6 +44,22 @@ def latest_json(pattern: str | list[str]) -> dict | list | None:
 
 def edge_id() -> str:
     return str(uuid.uuid4())[:8]
+
+
+def slugify(value: str | None) -> str:
+    text = re.sub(r"[^a-z0-9]+", "_", (value or "").strip().lower())
+    return text.strip("_") or "unknown"
+
+
+def normalize_bill_number(value: str | None) -> str:
+    return str(value or "").replace(".", "").replace(" ", "").upper()
+
+
+def safe_amount(value) -> float:
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def build_rep_node(record: dict) -> dict:
@@ -81,6 +99,21 @@ def build_bill_node(bill: dict) -> dict:
     }
 
 
+def build_historical_bill_node(bill_number: str, congress_session: str | int) -> dict:
+    label = bill_number.strip() or f"{congress_session} bill"
+    return {
+        "id": f"bill_hist_{slugify(f'{label}_{congress_session}')}",
+        "type": "bill",
+        "label": label,
+        "name": label,
+        "title": f"Historical bill from {congress_session}th Congress",
+        "status": "historical",
+        "policy_area": "OpenSecrets exact bill reference",
+        "congress_session": str(congress_session or ""),
+        "historical": True,
+    }
+
+
 def build_pac_node(committee: dict) -> dict:
     return {
         "id": committee["id"],
@@ -90,8 +123,11 @@ def build_pac_node(committee: dict) -> dict:
         "fec_id": committee.get("fec_id"),
         "committee_type": committee.get("committee_type"),
         "party": committee.get("party"),
+        "treasurer": committee.get("treasurer"),
         "is_llc": False,
         "disclosure_score": 0.8,
+        "total_raised": safe_amount(committee.get("total_raised")),
+        "total_spent": safe_amount(committee.get("total_spent")),
     }
 
 
@@ -120,6 +156,35 @@ def build_org_node(client_id: str, client_name: str) -> dict:
         "is_llc": is_llc,
         "dark_money": is_llc,
         "disclosure_score": 0.3 if is_llc else 0.75,
+    }
+
+
+def build_donor_node(donor_id: str, donor_name: str, donor_employer: str | None = None, donor_occupation: str | None = None) -> dict:
+    label = donor_name.strip() or donor_employer or donor_id
+    donor_type = "organization" if donor_employer and donor_employer.strip().lower() == donor_name.strip().lower() else "donor"
+    return {
+        "id": donor_id,
+        "type": donor_type,
+        "label": label,
+        "name": label,
+        "employer": donor_employer or "",
+        "occupation": donor_occupation or "",
+        "is_llc": any(token in label.upper() for token in ("LLC", "L.L.C", "LP", "L.P")),
+        "disclosure_score": 0.6,
+    }
+
+
+def build_stub_pac_node(fec_id: str, name: str) -> dict:
+    return {
+        "id": f"pac_{fec_id}",
+        "type": "pac",
+        "label": name or fec_id,
+        "name": name or fec_id,
+        "fec_id": fec_id,
+        "committee_type": None,
+        "party": None,
+        "is_llc": False,
+        "disclosure_score": 0.7,
     }
 
 
@@ -178,6 +243,147 @@ def build_report_node(report: dict) -> dict:
     }
 
 
+def tokenize_text(*values: str | None) -> set[str]:
+    text = " ".join(str(value or "") for value in values).lower()
+    return {
+        token for token in re.findall(r"[a-z]{4,}", text)
+        if token not in {
+            "bill", "act", "resolution", "house", "senate", "report",
+            "fiscal", "congress", "federal", "government", "committee",
+        }
+    }
+
+
+def parse_opensecrets_line(line: str) -> list[str]:
+    fields: list[str] = []
+    current: list[str] = []
+    in_wrapped_field = False
+    for char in line.rstrip("\r\n"):
+        if char == "|":
+            in_wrapped_field = not in_wrapped_field
+            continue
+        if char == "," and not in_wrapped_field:
+            fields.append("".join(current).strip())
+            current = []
+            continue
+        current.append(char)
+    fields.append("".join(current).strip())
+    return fields
+
+
+def load_opensecrets_data(min_congress: int = 118) -> dict[str, dict]:
+    if not OPENSECRETS_DIR.exists():
+        return {}
+
+    bills_path = OPENSECRETS_DIR / "lob_bills.txt"
+    issue_path = OPENSECRETS_DIR / "lob_issue.txt"
+    lobbying_path = OPENSECRETS_DIR / "lob_lobbying.txt"
+    lobbyist_path = OPENSECRETS_DIR / "lob_lobbyist.txt"
+    if not all(path.exists() for path in (bills_path, issue_path, lobbying_path, lobbyist_path)):
+        return {}
+
+    issue_bills: dict[str, list[dict]] = {}
+    with bills_path.open(encoding="latin-1", errors="ignore") as file_obj:
+        for raw_line in file_obj:
+            fields = parse_opensecrets_line(raw_line)
+            if len(fields) < 4:
+                continue
+            issue_key = fields[1].strip()
+            congress_session = fields[2].strip()
+            bill_number = fields[3].strip()
+            if not issue_key or not bill_number:
+                continue
+            try:
+                congress_value = int(congress_session or 0)
+            except ValueError:
+                continue
+            if congress_value < min_congress:
+                continue
+            bill_list = issue_bills.setdefault(issue_key, [])
+            normalized_bill = normalize_bill_number(bill_number)
+            if not any(item["normalized"] == normalized_bill for item in bill_list):
+                bill_list.append({
+                    "bill_number": bill_number,
+                    "normalized": normalized_bill,
+                    "congress_session": str(congress_value),
+                })
+
+    filings: dict[str, dict] = {}
+    with issue_path.open(encoding="latin-1", errors="ignore") as file_obj:
+        for raw_line in file_obj:
+            fields = parse_opensecrets_line(raw_line)
+            if len(fields) < 6:
+                continue
+            issue_key = fields[0].strip()
+            filing_uuid = fields[1].strip().lower()
+            if not filing_uuid or issue_key not in issue_bills:
+                continue
+            filing = filings.setdefault(filing_uuid, {
+                "filing_uuid": filing_uuid,
+                "issues": [],
+                "bills": [],
+                "individual_lobbyists": set(),
+            })
+            issue_label = fields[3].strip()
+            issue_description = fields[4].strip()
+            issue_code = fields[2].strip()
+            if issue_label and not any(item["label"] == issue_label for item in filing["issues"]):
+                filing["issues"].append({
+                    "code": issue_code,
+                    "label": issue_label,
+                    "description": issue_description,
+                })
+            for bill in issue_bills[issue_key]:
+                if not any(item["normalized"] == bill["normalized"] for item in filing["bills"]):
+                    filing["bills"].append(bill.copy())
+
+    if not filings:
+        return {}
+
+    with lobbying_path.open(encoding="latin-1", errors="ignore") as file_obj:
+        for raw_line in file_obj:
+            fields = parse_opensecrets_line(raw_line)
+            if len(fields) < 17:
+                continue
+            filing_uuid = fields[0].strip().lower()
+            filing = filings.get(filing_uuid)
+            if not filing:
+                continue
+            filing.update({
+                "registrant_name": fields[2].strip() or fields[1].strip(),
+                "client_name": fields[5].strip() or fields[4].strip(),
+                "parent_org": fields[6].strip(),
+                "amount": safe_amount(fields[7]),
+                "industry_code": fields[8].strip(),
+                "source_code": fields[9].strip(),
+                "year": fields[14].strip(),
+                "report_code": fields[15].strip(),
+                "report_label": fields[16].strip(),
+            })
+
+    with lobbyist_path.open(encoding="latin-1", errors="ignore") as file_obj:
+        for raw_line in file_obj:
+            fields = parse_opensecrets_line(raw_line)
+            if len(fields) < 3:
+                continue
+            filing_uuid = fields[0].strip().lower()
+            filing = filings.get(filing_uuid)
+            if not filing:
+                continue
+            display_name = fields[2].strip() or fields[1].strip()
+            if display_name:
+                filing["individual_lobbyists"].add(display_name)
+
+    return {
+        filing_uuid: {
+            **filing,
+            "individual_lobbyists": sorted(filing["individual_lobbyists"]),
+        }
+        for filing_uuid, filing in filings.items()
+        if filing.get("client_name") and filing.get("bills")
+    }
+
+
 async def fetch_pac_to_candidate_donations(committees: list[dict], representative_records: dict[str, dict]) -> tuple[dict[str, dict], list[dict]]:
     candidate_nodes: dict[str, dict] = {}
     edges: list[dict] = []
@@ -202,39 +408,45 @@ async def fetch_pac_to_candidate_donations(committees: list[dict], representativ
                 "disbursement_purpose_category": "CONTRIBUTIONS",
                 "two_year_transaction_period": 2024,
             }
-            response = await client.get("https://api.open.fec.gov/v1/schedules/schedule_b/", params=params)
-            if response.status_code != 200:
-                continue
-            for item in response.json().get("results", []):
-                amount = float(item.get("disbursement_amount", 0) or 0)
-                candidate_name = (item.get("candidate_name") or "").title()
-                if not candidate_name or amount <= 0:
+            try:
+                response = await client.get("https://api.open.fec.gov/v1/schedules/schedule_b/", params=params)
+                if response.status_code != 200:
                     continue
-                state = item.get("candidate_office_state", "")
-                rep_key = (candidate_name.split()[-1].lower(), state.lower())
-                representative_id = rep_lookup.get(rep_key)
-                if not representative_id:
-                    representative_id = f"candidate_{item.get('candidate_id') or candidate_name.replace(' ', '_')}"
-                    candidate_nodes[representative_id] = {
-                        "id": representative_id,
-                        "type": "representative",
-                        "label": candidate_name,
-                        "name": candidate_name,
-                        "party": "",
-                        "state": state,
-                        "chamber": "Senate" if item.get("candidate_office") == "S" else "House",
-                        "has_financial_disclosures": False,
-                        "financial_disclosures": [],
-                    }
-                edges.append({
-                    "id": f"fec_transfer_{item.get('sub_id', edge_id())}",
-                    "source": committee["id"],
-                    "target": representative_id,
-                    "type": "DONATED_TO",
-                    "amount": amount,
-                    "date": item.get("disbursement_date"),
-                    "purpose": item.get("disbursement_description"),
-                })
+                for item in response.json().get("results", []):
+                    amount = float(item.get("disbursement_amount", 0) or 0)
+                    candidate_name = (item.get("candidate_name") or "").title()
+                    if not candidate_name or amount <= 0:
+                        continue
+                    state = item.get("candidate_office_state", "")
+                    rep_key = (candidate_name.split()[-1].lower(), state.lower())
+                    representative_id = rep_lookup.get(rep_key)
+                    if not representative_id:
+                        representative_id = f"candidate_{item.get('candidate_id') or candidate_name.replace(' ', '_')}"
+                        candidate_nodes[representative_id] = {
+                            "id": representative_id,
+                            "type": "representative",
+                            "label": candidate_name,
+                            "name": candidate_name,
+                            "party": "",
+                            "state": state,
+                            "chamber": "Senate" if item.get("candidate_office") == "S" else "House",
+                            "has_financial_disclosures": False,
+                            "financial_disclosures": [],
+                        }
+                    edges.append({
+                        "id": f"fec_transfer_{item.get('sub_id', edge_id())}",
+                        "source": committee["id"],
+                        "target": representative_id,
+                        "type": "DONATED_TO",
+                        "amount": amount,
+                        "date": item.get("disbursement_date"),
+                        "purpose": item.get("disbursement_description"),
+                        "source_dataset": "fec_schedule_b_live",
+                        "source_record_id": item.get("sub_id") or item.get("transaction_id"),
+                        "traceable": True,
+                    })
+            except httpx.HTTPError as exc:
+                print(f"[build_graph] Skipping live PAC->candidate fetch for {fec_id}: {exc}")
     return candidate_nodes, edges
 
 
@@ -243,6 +455,7 @@ async def build() -> None:
     unitedstates_cache = latest_json("unitedstates_legislators_latest.json") or {}
     disclosures_cache = latest_json("house_disclosures_latest.json") or []
     reports_cache = latest_json("govinfo_reports_latest.json") or []
+    opensecrets_filings = load_opensecrets_data()
 
     congress = pipeline_cache.get("congress", pipeline_cache)
     fec = pipeline_cache.get("fec", pipeline_cache)
@@ -343,12 +556,70 @@ async def build() -> None:
     for committee in fec.get("committees", []):
         nodes[committee["id"]] = build_pac_node(committee)
 
+    committee_totals: dict[str, dict[str, float]] = {
+        committee["id"]: {"raised": 0.0, "spent": 0.0}
+        for committee in fec.get("committees", [])
+        if committee.get("id")
+    }
+
+    for donation in fec.get("donations", []):
+        committee_id = donation.get("recipient_committee_id")
+        if not committee_id:
+            continue
+
+        pac_node_id = pac_id = next(
+            (committee["id"] for committee in fec.get("committees", []) if committee.get("fec_id") == committee_id),
+            None,
+        )
+        if not pac_node_id:
+            pac_node_id = f"pac_{committee_id}"
+            nodes.setdefault(pac_node_id, build_stub_pac_node(committee_id, donation.get("recipient_name", committee_id)))
+
+        donor_name = (donation.get("donor_name") or "").strip()
+        donor_employer = (donation.get("donor_employer") or "").strip()
+        if not donor_name:
+            continue
+
+        donor_key = slugify(f"{donor_name}_{donation.get('transaction_id') or donor_employer}")
+        donor_node_id = f"donor_{donor_key}"
+        nodes.setdefault(
+            donor_node_id,
+            build_donor_node(
+                donor_node_id,
+                donor_name=donor_name,
+                donor_employer=donor_employer,
+                donor_occupation=donation.get("donor_occupation"),
+            ),
+        )
+
+        amount = safe_amount(donation.get("amount"))
+        edges.append({
+            "id": donation.get("id") or f"donation_{edge_id()}",
+            "source": donor_node_id,
+            "target": pac_node_id,
+            "type": "DONATED_TO",
+            "amount": amount,
+            "date": donation.get("date"),
+            "cycle": str(pipeline_cache.get("_meta", {}).get("fec_cycle") or ""),
+            "source_dataset": "fec_schedule_a",
+            "source_record_id": donation.get("transaction_id"),
+            "traceable": amount > 0,
+            "donor_name": donor_name,
+            "donor_employer": donor_employer,
+            "donor_occupation": donation.get("donor_occupation"),
+        })
+        committee_totals.setdefault(pac_node_id, {"raised": 0.0, "spent": 0.0})
+        committee_totals[pac_node_id]["raised"] += amount
+
     candidate_nodes, donation_edges = await fetch_pac_to_candidate_donations(fec.get("committees", []), representative_records)
     nodes.update(candidate_nodes)
     edges.extend(donation_edges)
 
     lobbyist_id_by_registrant_id: dict[str, str] = {}
     lobbyist_id_by_name: dict[str, str] = {}
+    filing_source_by_id: dict[str, str] = {}
+    filing_org_by_id: dict[str, str] = {}
+    self_represented_org_ids: set[str] = set()
     for registration in lda.get("registrations", []):
         if registration.get("id"):
             lobbyist_node = build_lobbyist_node(registration)
@@ -364,30 +635,55 @@ async def build() -> None:
             continue
         org_node = build_org_node(filing.get("client_id"), client_name)
         nodes[org_node["id"]] = org_node
+        registrant_name = str(filing.get("registrant_name") or "").strip()
+        self_represented = registrant_name and registrant_name.lower() == client_name.lower()
         source_id = (
             lobbyist_id_by_registrant_id.get(str(filing.get("registrant_id") or ""))
-            or lobbyist_id_by_name.get(str(filing.get("registrant_name") or "").strip().lower())
+            or lobbyist_id_by_name.get(registrant_name.lower())
         )
-        if not source_id and filing.get("registrant_name"):
-            source_id = f"lobbyist_{str(filing['registrant_name']).strip().lower().replace(' ', '_')}"
+        if not source_id and registrant_name and not self_represented:
+            source_id = f"lobbyist_{registrant_name.lower().replace(' ', '_')}"
             if source_id not in nodes:
                 nodes[source_id] = {
                     "id": source_id,
                     "type": "lobbyist",
-                    "label": filing.get("registrant_name"),
-                    "name": filing.get("registrant_name"),
-                    "firm": filing.get("registrant_name"),
+                    "label": registrant_name,
+                    "name": registrant_name,
+                    "firm": registrant_name,
                     "active": True,
                 }
-        edges.append({
-            "id": edge_id(),
-            "source": source_id,
-            "target": org_node["id"],
-            "type": "LOBBIED_FOR",
-            "issue_area": (filing.get("issue_areas") or [""])[0],
-            "amount": float(filing.get("income_amount", 0) or filing.get("expenses_amount", 0) or 0),
-            "filing_date": filing.get("filing_date") or filing.get("filing_period"),
-        })
+        filing_id = str(filing.get("lda_filing_id") or "")
+        if self_represented:
+            self_represented_org_ids.add(org_node["id"])
+        if filing_id and source_id:
+            filing_source_by_id[filing_id] = source_id
+        if filing_id:
+            filing_org_by_id[filing_id] = org_node["id"]
+        if source_id:
+            edges.append({
+                "id": edge_id(),
+                "source": source_id,
+                "target": org_node["id"],
+                "type": "LOBBIED_FOR",
+                "issue_area": (filing.get("issue_areas") or [""])[0],
+                "amount": safe_amount(filing.get("income_amount", 0) or filing.get("expenses_amount", 0) or 0),
+                "filing_date": filing.get("filing_date") or filing.get("filing_period"),
+                "source_dataset": "lda_filings",
+                "source_record_id": filing.get("lda_filing_id"),
+                "traceable": True,
+            })
+            edges.append({
+                "id": f"paid_lobbyist_{filing.get('lda_filing_id') or edge_id()}",
+                "source": org_node["id"],
+                "target": source_id,
+                "type": "PAID_TO_LOBBY",
+                "issue_area": (filing.get("issue_areas") or [""])[0],
+                "amount": safe_amount(filing.get("income_amount", 0) or filing.get("expenses_amount", 0) or 0),
+                "filing_date": filing.get("filing_date") or filing.get("filing_period"),
+                "source_dataset": "lda_filings",
+                "source_record_id": filing.get("lda_filing_id"),
+                "traceable": True,
+            })
 
     # ── Lobbyist → Representative inference via committee/issue-area matching ──
     # The LDA API only records lobbyist→client_org. We infer lobbyist→rep edges
@@ -440,12 +736,8 @@ async def build() -> None:
     seen_targets: set[str] = set()
     targets_edge_count = 0
     for filing in lda.get("filings", []):
-        _src = (
-            lobbyist_id_by_registrant_id.get(str(filing.get("registrant_id") or ""))
-            or lobbyist_id_by_name.get(str(filing.get("registrant_name") or "").strip().lower())
-        )
-        if not _src:
-            _src = f"lobbyist_{str(filing.get('registrant_name', '')).strip().lower().replace(' ', '_')}"
+        filing_id = str(filing.get("lda_filing_id") or "")
+        _src = filing_source_by_id.get(filing_id)
         if _src not in nodes:
             continue
         issue_areas = [str(a).lower() for a in (filing.get("issue_areas") or []) if a]
@@ -467,8 +759,11 @@ async def build() -> None:
                     "target": _rid,
                     "type": "TARGETS",
                     "issue_area": issue_areas[0] if issue_areas else "",
-                    "amount": float(filing.get("income_amount", 0) or filing.get("expenses_amount", 0) or 0),
+                    "amount": safe_amount(filing.get("income_amount", 0) or filing.get("expenses_amount", 0) or 0),
                     "filing_date": filing.get("filing_date") or filing.get("filing_period"),
+                    "source_dataset": "lda_filings_inferred",
+                    "source_record_id": filing.get("lda_filing_id"),
+                    "traceable": False,
                 })
                 targets_edge_count += 1
 
@@ -523,13 +818,270 @@ async def build() -> None:
             "description": report.get("title"),
         })
 
+    report_tokens_by_bill: dict[str, set[str]] = {}
+    for report in reports_cache if isinstance(reports_cache, list) else []:
+        related_bill = (report.get("related_bill_number") or "").replace(".", "").replace(" ", "").upper()
+        if not related_bill:
+            continue
+        bill_id = next(
+            (
+                bid for bid, bill in nodes.items()
+                if bill.get("type") == "bill" and str(bill.get("name", "")).replace(".", "").replace(" ", "").upper() == related_bill
+            ),
+            None,
+        )
+        if bill_id:
+            report_tokens_by_bill.setdefault(bill_id, set()).update(
+                tokenize_text(report.get("title"), report.get("summary_text"))
+            )
+
+    voted_bill_ids: set[str] = set()
+    for member_votes in votes_by_member.values():
+        for vote in member_votes:
+            bill_num = str(vote.get("bill_number") or "").replace(".", "").replace(" ", "").upper()
+            bill_id = next(
+                (
+                    bid for bid, bill in nodes.items()
+                    if bill.get("type") == "bill" and str(bill.get("name", "")).replace(".", "").replace(" ", "").upper() == bill_num
+                ),
+                None,
+            )
+            if bill_id:
+                voted_bill_ids.add(bill_id)
+
+    recent_bill_records: list[dict] = []
+    for node_id, node in nodes.items():
+        if node.get("type") != "bill":
+            continue
+        if voted_bill_ids and node_id not in voted_bill_ids and node_id not in report_tokens_by_bill:
+            continue
+        bill_tokens = tokenize_text(
+            node.get("name"),
+            node.get("title"),
+            node.get("policy_area"),
+        ) | report_tokens_by_bill.get(node_id, set())
+        if not bill_tokens:
+            continue
+        recent_bill_records.append({
+            "id": node_id,
+            "tokens": bill_tokens,
+            "policy_area": str(node.get("policy_area") or "").lower(),
+            "title": str(node.get("title") or node.get("name") or ""),
+        })
+
+    inferred_bill_edges: list[dict] = []
+    seen_influence_edges: set[tuple[str, str, str]] = set()
+    for filing in lda.get("filings", []):
+        filing_id = str(filing.get("lda_filing_id") or "")
+        lobbyist_id = filing_source_by_id.get(filing_id)
+        org_id = filing_org_by_id.get(filing_id)
+        if not org_id:
+            continue
+
+        issue_areas = [str(issue).strip().lower() for issue in filing.get("issue_areas", []) if issue]
+        issue_tokens = tokenize_text(" ".join(issue_areas), filing.get("client_name"), filing.get("registrant_name"))
+        if not issue_tokens:
+            continue
+
+        bill_matches: list[tuple[float, dict]] = []
+        for bill in recent_bill_records:
+            overlap = issue_tokens & bill["tokens"]
+            if not overlap:
+                issue_phrase_match = any(issue and issue in f"{bill['policy_area']} {bill['title'].lower()}" for issue in issue_areas)
+                if not issue_phrase_match:
+                    continue
+            score = len(overlap) + (2 if any(issue and issue in f"{bill['policy_area']} {bill['title'].lower()}" for issue in issue_areas) else 0)
+            if score <= 0:
+                continue
+            bill_matches.append((score, bill))
+
+        bill_matches.sort(key=lambda item: (-item[0], item[1]["title"]))
+        amount = safe_amount(filing.get("income_amount", 0) or filing.get("expenses_amount", 0) or 0)
+        for score, bill in bill_matches[:3]:
+            confidence = round(min(0.95, 0.35 + score * 0.12), 2)
+            primary_issue = next((issue for issue in issue_areas if issue and issue in f"{bill['policy_area']} {bill['title'].lower()}"), issue_areas[0] if issue_areas else "")
+            source_pairs = [(org_id, "BACKS_BILL")]
+            if lobbyist_id:
+                source_pairs.insert(0, (lobbyist_id, "INFLUENCES_BILL"))
+            for source_id, edge_type in source_pairs:
+                key = (source_id, bill["id"], edge_type)
+                if key in seen_influence_edges:
+                    continue
+                seen_influence_edges.add(key)
+                inferred_bill_edges.append({
+                    "id": f"{edge_type.lower()}_{source_id}_{bill['id']}_{filing_id or edge_id()}",
+                    "source": source_id,
+                    "target": bill["id"],
+                    "type": edge_type,
+                    "amount": amount,
+                    "filing_date": filing.get("filing_date") or filing.get("filing_period"),
+                    "issue_area": primary_issue,
+                    "confidence": confidence,
+                    "source_dataset": "lda_bill_inference",
+                    "source_record_id": filing_id,
+                    "traceable": False,
+                })
+    edges.extend(inferred_bill_edges)
+    print(f"[build_graph] Lobbying->Bill inferred edges: {len(inferred_bill_edges)}")
+
+    if self_represented_org_ids:
+        self_represented_lobbyist_ids = {
+            node_id
+            for node_id, node in nodes.items()
+            if node.get("type") == "lobbyist"
+            and any(
+                org_id in nodes
+                and str(nodes[org_id].get("name", "")).strip().lower() == str(node.get("name", "")).strip().lower()
+                for org_id in self_represented_org_ids
+            )
+        }
+        for node_id in self_represented_lobbyist_ids:
+            nodes.pop(node_id, None)
+        if self_represented_lobbyist_ids:
+            edges = [
+                edge for edge in edges
+                if edge.get("source") not in self_represented_lobbyist_ids
+                and edge.get("target") not in self_represented_lobbyist_ids
+            ]
+
+    org_id_by_name = {
+        str(node.get("name", "")).strip().lower(): node_id
+        for node_id, node in nodes.items()
+        if node.get("type") in {"organization", "shell_corp"}
+    }
+
     # Build bill lookup: normalized bill number → node id
     bill_lookup: dict[str, str] = {}
     for node_id, node in nodes.items():
         if node.get("type") == "bill":
-            normalized = str(node.get("name", "")).replace(".", "").replace(" ", "").upper()
+            normalized = normalize_bill_number(node.get("name"))
             if normalized:
                 bill_lookup[normalized] = node_id
+
+    exact_bill_edges: list[dict] = []
+    exact_edge_keys: set[tuple[str, str, str, str]] = set()
+    exact_relationship_keys: set[tuple[str, str, str, str]] = {
+        (
+            edge.get("source"),
+            edge.get("target"),
+            edge.get("type"),
+            str(edge.get("source_record_id") or ""),
+        )
+        for edge in edges
+        if edge.get("type") in {"LOBBIED_FOR", "PAID_TO_LOBBY", "INFLUENCES_BILL", "BACKS_BILL"}
+    }
+    for filing_uuid, filing in opensecrets_filings.items():
+        client_name = str(filing.get("client_name") or "").strip()
+        if not client_name:
+            continue
+
+        org_id = org_id_by_name.get(client_name.lower())
+        if not org_id:
+            org_node = build_org_node(f"opensecrets_{slugify(client_name)}", client_name)
+            nodes[org_node["id"]] = org_node
+            org_id = org_node["id"]
+            org_id_by_name[client_name.lower()] = org_id
+
+        org_node = nodes[org_id]
+        org_node["opensecrets_source"] = True
+        org_node["parent_org"] = filing.get("parent_org") or org_node.get("parent_org")
+        org_node["industry_code"] = filing.get("industry_code") or org_node.get("industry_code")
+        org_node["individual_lobbyists"] = sorted(set((org_node.get("individual_lobbyists") or []) + filing.get("individual_lobbyists", [])))
+        org_node["opensecrets_issue_labels"] = sorted(set((org_node.get("opensecrets_issue_labels") or []) + [issue["label"] for issue in filing.get("issues", []) if issue.get("label")]))
+        org_node["opensecrets_years"] = sorted(set((org_node.get("opensecrets_years") or []) + ([str(filing.get("year"))] if filing.get("year") else [])))
+
+        registrant_name = str(filing.get("registrant_name") or "").strip()
+        self_represented = registrant_name and registrant_name.lower() == client_name.lower()
+        source_id = None
+        if registrant_name and not self_represented:
+            source_id = lobbyist_id_by_name.get(registrant_name.lower())
+            if not source_id:
+                source_id = f"lobbyist_{slugify(registrant_name)}"
+                if source_id not in nodes:
+                    nodes[source_id] = {
+                        "id": source_id,
+                        "type": "lobbyist",
+                        "label": registrant_name,
+                        "name": registrant_name,
+                        "firm": registrant_name,
+                        "active": True,
+                    }
+                lobbyist_id_by_name[registrant_name.lower()] = source_id
+
+        if source_id and source_id in nodes:
+            lobbyist_node = nodes[source_id]
+            lobbyist_node["opensecrets_source"] = True
+            lobbyist_node["individual_lobbyists"] = sorted(set((lobbyist_node.get("individual_lobbyists") or []) + filing.get("individual_lobbyists", [])))
+            lobbyist_node["opensecrets_issue_labels"] = sorted(set((lobbyist_node.get("opensecrets_issue_labels") or []) + [issue["label"] for issue in filing.get("issues", []) if issue.get("label")]))
+            lobbyist_node["opensecrets_years"] = sorted(set((lobbyist_node.get("opensecrets_years") or []) + ([str(filing.get("year"))] if filing.get("year") else [])))
+            lobbyist_node["parent_org"] = filing.get("parent_org") or lobbyist_node.get("parent_org")
+            for edge_type, source_node, target_node in (
+                ("LOBBIED_FOR", source_id, org_id),
+                ("PAID_TO_LOBBY", org_id, source_id),
+            ):
+                relationship_key = (source_node, target_node, edge_type, filing_uuid)
+                if relationship_key not in exact_relationship_keys:
+                    exact_relationship_keys.add(relationship_key)
+                    edges.append({
+                        "id": f"opensecrets_{edge_type.lower()}_{slugify(f'{source_node}_{target_node}_{filing_uuid}')}",
+                        "source": source_node,
+                        "target": target_node,
+                        "type": edge_type,
+                        "amount": safe_amount(filing.get("amount")),
+                        "filing_date": filing.get("year"),
+                        "issue_area": (filing.get("issues") or [{}])[0].get("label", ""),
+                        "source_dataset": "opensecrets_lobbying",
+                        "source_record_id": filing_uuid,
+                        "report_type": filing.get("report_label"),
+                        "traceable": safe_amount(filing.get("amount")) > 0,
+                    })
+
+        for bill_ref in filing.get("bills", []):
+            normalized_bill = bill_ref.get("normalized")
+            if not normalized_bill:
+                continue
+            bill_id = bill_lookup.get(normalized_bill)
+            if not bill_id:
+                bill_node = build_historical_bill_node(
+                    bill_ref.get("bill_number", normalized_bill),
+                    bill_ref.get("congress_session", ""),
+                )
+                nodes[bill_node["id"]] = bill_node
+                bill_id = bill_node["id"]
+                bill_lookup[normalized_bill] = bill_id
+            if bill_id in nodes:
+                bill_node = nodes[bill_id]
+                bill_node["opensecrets_source"] = True
+                bill_node["historical"] = bill_node.get("historical", False) or bill_id.startswith("bill_hist_")
+
+            source_pairs = [(org_id, "BACKS_BILL", 0.99)]
+            if source_id:
+                source_pairs.insert(0, (source_id, "INFLUENCES_BILL", 0.99))
+            issue_label = (filing.get("issues") or [{}])[0].get("label", "")
+            issue_detail = "; ".join(issue.get("description", "") for issue in filing.get("issues", []) if issue.get("description"))
+            for source_node, edge_type, confidence in source_pairs:
+                edge_key = (source_node, bill_id, edge_type, filing_uuid)
+                if edge_key in exact_edge_keys:
+                    continue
+                exact_edge_keys.add(edge_key)
+                exact_bill_edges.append({
+                    "id": f"opensecrets_{edge_type.lower()}_{slugify(f'{source_node}_{bill_id}_{filing_uuid}')}",
+                    "source": source_node,
+                    "target": bill_id,
+                    "type": edge_type,
+                    "amount": safe_amount(filing.get("amount")),
+                    "filing_date": filing.get("year"),
+                    "issue_area": issue_label,
+                    "details": issue_detail[:500] if issue_detail else "",
+                    "confidence": confidence,
+                    "source_dataset": "opensecrets_exact_bill",
+                    "source_record_id": filing_uuid,
+                    "report_type": filing.get("report_label"),
+                    "traceable": False,
+                    "exact_bill_match": True,
+                })
+    edges.extend(exact_bill_edges)
+    print(f"[build_graph] OpenSecrets exact bill edges: {len(exact_bill_edges)}")
 
     # Vote edges: representative → bill (VOTED_FOR / VOTED_AGAINST / ABSTAINED)
     vote_edge_count = 0
@@ -537,7 +1089,7 @@ async def build() -> None:
         if member_id not in nodes:
             continue
         for vote in vote_list:
-            bill_num = str(vote.get("bill_number") or "").replace(".", "").replace(" ", "").upper()
+            bill_num = normalize_bill_number(vote.get("bill_number"))
             if not bill_num:
                 continue
             bill_id = bill_lookup.get(bill_num)
@@ -596,12 +1148,22 @@ async def build() -> None:
             "source": source_id,
             "target": target_id,
             "type": "DONATED_TO",
-            "amount": transfer.get("amount", 0),
+            "amount": safe_amount(transfer.get("amount", 0)),
             "date": transfer.get("date"),
             "purpose": transfer.get("purpose"),
+            "source_dataset": "fec_schedule_b",
+            "source_record_id": transfer.get("id"),
+            "traceable": safe_amount(transfer.get("amount", 0)) > 0,
         })
+        committee_totals.setdefault(source_id, {"raised": 0.0, "spent": 0.0})
+        committee_totals[source_id]["spent"] += safe_amount(transfer.get("amount", 0))
         transfer_edge_count += 1
     print(f"[build_graph] PAC transfer edges: {transfer_edge_count}")
+
+    for node_id, totals in committee_totals.items():
+        if node_id in nodes and nodes[node_id].get("type") == "pac":
+            nodes[node_id]["total_raised"] = round(totals["raised"], 2)
+            nodes[node_id]["total_spent"] = round(max(nodes[node_id].get("total_spent", 0) or 0, totals["spent"]), 2)
 
     filtered_edges = [edge for edge in edges if edge.get("source") in nodes and edge.get("target") in nodes]
 

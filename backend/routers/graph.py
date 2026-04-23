@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Query
 
-from models.schemas import GraphResponse, ShellCorpPath
+from models.schemas import GraphResponse, MoneyTrail, ShellCorpPath
 from services import graph_service
 
 router = APIRouter(prefix="/graph", tags=["graph"])
@@ -60,3 +60,12 @@ async def trace_money_trail(
     max_hops: int = Query(default=5, ge=1, le=8),
 ):
     return graph_service.trace_money_path(donor_id, recipient_id, max_hops)
+
+
+@router.get("/money-trail-details", response_model=list[MoneyTrail])
+async def trace_money_trail_details(
+    donor_id: str = Query(..., description="Source node ID"),
+    recipient_id: str = Query(..., description="Destination node ID"),
+    max_hops: int = Query(default=5, ge=1, le=8),
+):
+    return graph_service.get_money_trail_details(donor_id, recipient_id, max_hops)

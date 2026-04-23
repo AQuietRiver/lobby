@@ -1,35 +1,67 @@
-import { useEffect, useRef, useCallback } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 import * as THREE from 'three'
 
 const NODE_COLORS = {
-  representative: '#60a5fa',
-  pac:            '#fb923c',
-  lobbyist:       '#f87171',
-  organization:   '#facc15',
-  shell_corp:     '#94a3b8',
-  bill:           '#4ade80',
-  report:         '#a78bfa',
-  disclosure:     '#2dd4bf',
+  representative: '#66b3ff',
+  pac: '#ff9b52',
+  lobbyist: '#ff7b7b',
+  organization: '#ffd452',
+  shell_corp: '#a7b4c6',
+  bill: '#66dd95',
+  report: '#b596ff',
+  disclosure: '#51d7cb',
+  donor: '#f7d78a',
 }
 
 const NODE_SIZE = {
-  representative: 5,
-  pac:            4.5,
-  lobbyist:       4,
-  organization:   4,
-  shell_corp:     3,
-  bill:           3.5,
-  report:         3,
-  disclosure:     3,
+  representative: 7.2,
+  pac: 6.6,
+  lobbyist: 6,
+  organization: 5.8,
+  shell_corp: 5.2,
+  bill: 5.6,
+  report: 5,
+  disclosure: 5,
+  donor: 4.8,
 }
 
-const SPHERE_RADIUS = 220
-const CAMERA_Z = 540
+const NODE_PRIORITY = {
+  representative: 10,
+  pac: 9,
+  organization: 8,
+  shell_corp: 7,
+  lobbyist: 6,
+  donor: 5,
+  bill: 4,
+  report: 3,
+  disclosure: 2,
+}
+
+const EDGE_PRIORITY = {
+  DONATED_TO: 10,
+  PAID_TO_LOBBY: 9,
+  LOBBIED_FOR: 8,
+  TARGETS: 7,
+  OWNS: 6,
+  AFFILIATED_WITH: 5,
+  FILED_BY: 4,
+  HAS_DISCLOSURE: 2,
+  HAS_REPORT: 2,
+  VOTED_FOR: 1,
+  VOTED_AGAINST: 1,
+  ABSTAINED: 1,
+}
+
+const SPHERE_RADIUS = 214
+const CAMERA_Z = 520
+const MAX_VISIBLE_LABELS = 10
+const MAX_RENDERED_EDGES = 220
+const LABEL_SPACING = 56
 
 function fibonacciSphere(count, radius) {
   const pts = []
   const phi = Math.PI * (3 - Math.sqrt(5))
-  for (let i = 0; i < count; i++) {
+  for (let i = 0; i < count; i += 1) {
     const y = 1 - (i / Math.max(count - 1, 1)) * 2
     const r = Math.sqrt(Math.max(0, 1 - y * y))
     const theta = phi * i
@@ -42,14 +74,49 @@ function fibonacciSphere(count, radius) {
   return pts
 }
 
+function truncate(str, max) {
+  if (!str) return ''
+  return str.length > max ? `${str.slice(0, max - 1)}…` : str
+}
+
+function nodePriority(node) {
+  return NODE_PRIORITY[node?.type] || 1
+}
+
+function edgePriority(edge) {
+  return EDGE_PRIORITY[edge?.type] || 0
+}
+
+function chooseEdges(nodes, edges) {
+  if (edges.length <= MAX_RENDERED_EDGES) return edges
+
+  const nodeMap = new Map(nodes.map((node) => [node.id, node]))
+  return [...edges]
+    .sort((a, b) => {
+      const aScore = edgePriority(a) * 100000 + Number(a.amount || 0) + nodePriority(nodeMap.get(a.source)) + nodePriority(nodeMap.get(a.target))
+      const bScore = edgePriority(b) * 100000 + Number(b.amount || 0) + nodePriority(nodeMap.get(b.source)) + nodePriority(nodeMap.get(b.target))
+      return bScore - aScore
+    })
+    .slice(0, MAX_RENDERED_EDGES)
+}
+
+function createLabelElement() {
+  const el = document.createElement('div')
+  el.className = 'globe-floating-label'
+  el.innerHTML = '<span class="globe-floating-label__name"></span><span class="globe-floating-label__meta"></span>'
+  return el
+}
+
 export default function Globe3D({ nodes = [], edges = [], onNodeClick, onNodeHover }) {
-  const mountRef   = useRef(null)
-  const stateRef   = useRef({
-    scene: null, camera: null, renderer: null,
-    globe: null, nodeGroup: null, edgeGroup: null, labelGroup: null,
-    meshes: [],          // { mesh, node, position, index }
-    instanceMap: {},     // nodeId -> index in instancedMesh
-    instancedMesh: null,
+  const mountRef = useRef(null)
+  const stateRef = useRef({
+    scene: null,
+    camera: null,
+    renderer: null,
+    nodeGroup: null,
+    edgeGroup: null,
+    meshes: [],
+    instanceMap: {},
     selected: null,
     hovered: null,
     drag: false,
@@ -58,254 +125,328 @@ export default function Globe3D({ nodes = [], edges = [], onNodeClick, onNodeHov
     autoRotate: true,
     frameId: null,
     dummy: new THREE.Object3D(),
+    raycaster: new THREE.Raycaster(),
+    labelLayer: null,
+    labelPool: [],
+    projectedVec: new THREE.Vector3(),
+    worldVec: new THREE.Vector3(),
   })
 
-  // ── build / rebuild scene when data changes ──────────────────────────────
+  const syncLabels = useCallback(() => {
+    const s = stateRef.current
+    const mount = mountRef.current
+    if (!mount || !s.camera || !s.nodeGroup || !s.labelLayer) return
+
+    const width = mount.clientWidth
+    const height = mount.clientHeight
+    const candidates = []
+    const forcedIds = new Set(
+      [s.selected?.id, s.hovered?.id].filter(Boolean),
+    )
+
+    s.meshes.forEach((entry) => {
+      s.worldVec.copy(entry.position).applyMatrix4(s.nodeGroup.matrixWorld)
+      s.projectedVec.copy(s.worldVec).project(s.camera)
+
+      if (s.projectedVec.z < -1 || s.projectedVec.z > 1) return
+      if (Math.abs(s.projectedVec.x) > 1.05 || Math.abs(s.projectedVec.y) > 1.05) return
+
+      const x = ((s.projectedVec.x + 1) * 0.5) * width
+      const y = ((1 - s.projectedVec.y) * 0.5) * height
+      const isPriority = forcedIds.has(entry.node.id)
+      const score = (isPriority ? 1000 : 0) + nodePriority(entry.node) * 10 - s.projectedVec.z * 20
+
+      candidates.push({ entry, x, y, score, forced: isPriority })
+    })
+
+    candidates.sort((a, b) => b.score - a.score)
+
+    const visible = []
+    for (const candidate of candidates) {
+      const tooClose = visible.some((item) => {
+        const dx = item.x - candidate.x
+        const dy = item.y - candidate.y
+        return Math.hypot(dx, dy) < LABEL_SPACING
+      })
+      if (tooClose && !candidate.forced) continue
+      visible.push(candidate)
+      if (visible.length >= MAX_VISIBLE_LABELS) break
+    }
+
+    while (s.labelPool.length < visible.length) {
+      const el = createLabelElement()
+      s.labelLayer.appendChild(el)
+      s.labelPool.push(el)
+    }
+
+    s.labelPool.forEach((el, index) => {
+      const item = visible[index]
+      if (!item) {
+        el.style.opacity = '0'
+        el.style.transform = 'translate(-9999px, -9999px)'
+        return
+      }
+
+      const label = item.entry.node.label || item.entry.node.name || item.entry.node.id
+      const meta = String(item.entry.node.type || 'entity').replace('_', ' ')
+      const tone = NODE_COLORS[item.entry.node.type] || '#9fb0c5'
+
+      el.querySelector('.globe-floating-label__name').textContent = truncate(label, 24)
+      el.querySelector('.globe-floating-label__meta').textContent = meta
+      el.style.setProperty('--label-tone', tone)
+      el.style.opacity = item.forced ? '1' : '0.92'
+      el.style.transform = `translate(${Math.round(item.x)}px, ${Math.round(item.y)}px)`
+    })
+  }, [])
+
   const buildScene = useCallback(() => {
     const s = stateRef.current
     const mount = mountRef.current
     if (!mount || !nodes.length) return
 
-    // Reset interaction state so stale references don't carry over
-    s.selected   = null
-    s.hovered    = null
-    s.drag       = false
+    s.selected = null
+    s.hovered = null
+    s.drag = false
     s.autoRotate = true
 
-    // Dispose previous scene's GPU resources
     if (s.scene) {
-      s.scene.traverse(obj => {
+      s.scene.traverse((obj) => {
         if (obj.geometry) obj.geometry.dispose()
         if (obj.material) {
-          if (Array.isArray(obj.material)) obj.material.forEach(m => m.dispose())
+          if (Array.isArray(obj.material)) obj.material.forEach((material) => material.dispose())
           else obj.material.dispose()
         }
       })
     }
 
-    const W = mount.clientWidth
-    const H = mount.clientHeight
-
-    // ── renderer ──────────────────────────────────────────────────────────
     if (!s.renderer) {
-      s.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true })
-      s.renderer.setPixelRatio(window.devicePixelRatio)
+      s.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' })
+      s.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75))
       s.renderer.setClearColor(0x000000, 0)
       mount.appendChild(s.renderer.domElement)
     }
-    s.renderer.setSize(W, H)
 
-    // ── scene ─────────────────────────────────────────────────────────────
+    if (!s.labelLayer) {
+      s.labelLayer = document.createElement('div')
+      s.labelLayer.className = 'globe-label-layer'
+      mount.appendChild(s.labelLayer)
+    }
+
+    const width = mount.clientWidth
+    const height = mount.clientHeight
+
+    s.renderer.setSize(width, height)
     s.scene = new THREE.Scene()
-
-    // ── camera ────────────────────────────────────────────────────────────
-    s.camera = new THREE.PerspectiveCamera(55, W / H, 0.1, 5000)
+    s.camera = new THREE.PerspectiveCamera(52, width / height, 0.1, 4000)
     s.camera.position.z = CAMERA_Z
 
-    // ── ambient light ─────────────────────────────────────────────────────
-    s.scene.add(new THREE.AmbientLight(0xffffff, 0.6))
-    const dl = new THREE.DirectionalLight(0x88aaff, 0.8)
-    dl.position.set(1, 1, 1)
-    s.scene.add(dl)
+    s.scene.add(new THREE.AmbientLight(0xf2f7ff, 0.72))
+    const keyLight = new THREE.DirectionalLight(0x94c5ff, 1.2)
+    keyLight.position.set(1.4, 1.2, 1.8)
+    s.scene.add(keyLight)
 
-    // ── globe shell (transparent) ─────────────────────────────────────────
     s.nodeGroup = new THREE.Group()
     s.edgeGroup = new THREE.Group()
-    s.labelGroup = new THREE.Group()
-    s.scene.add(s.nodeGroup)
     s.scene.add(s.edgeGroup)
+    s.scene.add(s.nodeGroup)
 
-    const globeGeo  = new THREE.SphereGeometry(SPHERE_RADIUS, 48, 48)
-    const globeMat  = new THREE.MeshPhongMaterial({
-      color: 0x0a1628,
-      emissive: 0x051020,
-      transparent: true,
-      opacity: 0.55,
-      wireframe: false,
-      side: THREE.BackSide,
-    })
-    s.nodeGroup.add(new THREE.Mesh(globeGeo, globeMat))
+    const globeShell = new THREE.Mesh(
+      new THREE.SphereGeometry(SPHERE_RADIUS, 28, 28),
+      new THREE.MeshBasicMaterial({
+        color: 0x0d1d34,
+        transparent: true,
+        opacity: 0.3,
+        side: THREE.BackSide,
+      }),
+    )
+    s.nodeGroup.add(globeShell)
 
-    // faint wireframe overlay
-    const wireMat = new THREE.MeshBasicMaterial({
-      color: 0x1e3a5f,
-      wireframe: true,
-      transparent: true,
-      opacity: 0.07,
-    })
-    s.nodeGroup.add(new THREE.Mesh(new THREE.SphereGeometry(SPHERE_RADIUS, 24, 24), wireMat))
+    const globeWire = new THREE.Mesh(
+      new THREE.SphereGeometry(SPHERE_RADIUS * 1.01, 16, 16),
+      new THREE.MeshBasicMaterial({
+        color: 0x315884,
+        wireframe: true,
+        transparent: true,
+        opacity: 0.08,
+      }),
+    )
+    s.nodeGroup.add(globeWire)
 
-    // ── compute positions ─────────────────────────────────────────────────
     const positions = fibonacciSphere(nodes.length, SPHERE_RADIUS)
-
-    // ── instanced mesh for all nodes ──────────────────────────────────────
-    const nodeSizes = nodes.map(n => NODE_SIZE[n.type] || 3.5)
-    const maxSize   = Math.max(...nodeSizes)
-    const baseGeo   = new THREE.SphereGeometry(maxSize, 10, 10)
-    const baseMat   = new THREE.MeshPhongMaterial({ vertexColors: true })
-
-    // We can't vary size per-instance easily, so group by type
-    const byType = {}
-    nodes.forEach((n, i) => {
-      const t = n.type || 'organization'
-      if (!byType[t]) byType[t] = []
-      byType[t].push({ node: n, pos: positions[i], idx: i })
+    const grouped = {}
+    nodes.forEach((node, index) => {
+      const type = node.type || 'organization'
+      if (!grouped[type]) grouped[type] = []
+      grouped[type].push({ node, position: positions[index] })
     })
 
     s.meshes = []
     s.instanceMap = {}
 
-    // One InstancedMesh per node type
-    Object.entries(byType).forEach(([type, items]) => {
-      const size  = NODE_SIZE[type] || 3.5
-      const color = new THREE.Color(NODE_COLORS[type] || '#888')
-      const geo   = new THREE.SphereGeometry(size, 10, 10)
-      const mat   = new THREE.MeshPhongMaterial({ color, emissive: color.clone().multiplyScalar(0.2) })
-      const mesh  = new THREE.InstancedMesh(geo, mat, items.length)
-      mesh.userData.type = type
+    Object.entries(grouped).forEach(([type, items]) => {
+      const size = NODE_SIZE[type] || 5.2
+      const color = new THREE.Color(NODE_COLORS[type] || '#8ea1b7')
+      const geometry = new THREE.IcosahedronGeometry(size, 1)
+      const material = new THREE.MeshPhongMaterial({
+        color,
+        flatShading: true,
+        shininess: 20,
+        emissive: color.clone().multiplyScalar(0.14),
+      })
 
-      items.forEach((item, localIdx) => {
-        s.dummy.position.copy(item.pos)
+      const mesh = new THREE.InstancedMesh(geometry, material, items.length)
+      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+
+      items.forEach((item, localIndex) => {
+        s.dummy.position.copy(item.position)
+        s.dummy.scale.setScalar(1)
         s.dummy.updateMatrix()
-        mesh.setMatrixAt(localIdx, s.dummy.matrix)
-        s.meshes.push({ mesh, localIdx, node: item.node, position: item.pos.clone(), globalIdx: item.idx })
-        s.instanceMap[item.node.id] = { mesh, localIdx }
+        mesh.setMatrixAt(localIndex, s.dummy.matrix)
+        s.meshes.push({ mesh, localIndex, node: item.node, position: item.position.clone() })
+        s.instanceMap[item.node.id] = { mesh, localIndex }
       })
 
       mesh.instanceMatrix.needsUpdate = true
       s.nodeGroup.add(mesh)
     })
 
-    // ── edges ─────────────────────────────────────────────────────────────
-    const idToPos = {}
-    nodes.forEach((n, i) => { idToPos[n.id] = positions[i] })
+    const idToPos = Object.fromEntries(nodes.map((node, index) => [node.id, positions[index]]))
+    const renderedEdges = chooseEdges(nodes, edges)
+    const vertices = []
 
-    const edgeVerts = []
-    edges.forEach(e => {
-      const a = idToPos[e.source]
-      const b = idToPos[e.target]
+    renderedEdges.forEach((edge) => {
+      const a = idToPos[edge.source]
+      const b = idToPos[edge.target]
       if (!a || !b) return
-      edgeVerts.push(a.x, a.y, a.z, b.x, b.y, b.z)
+      vertices.push(a.x, a.y, a.z, b.x, b.y, b.z)
     })
 
-    if (edgeVerts.length) {
-      const edgeGeo = new THREE.BufferGeometry()
-      edgeGeo.setAttribute('position', new THREE.Float32BufferAttribute(edgeVerts, 3))
-      const edgeMat = new THREE.LineBasicMaterial({ color: 0x2563eb, transparent: true, opacity: 0.18 })
-      s.edgeGroup.add(new THREE.LineSegments(edgeGeo, edgeMat))
+    if (vertices.length) {
+      const geometry = new THREE.BufferGeometry()
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3))
+      const material = new THREE.LineBasicMaterial({
+        color: 0x4c84c8,
+        transparent: true,
+        opacity: 0.16,
+      })
+      s.edgeGroup.add(new THREE.LineSegments(geometry, material))
     }
-  }, [nodes, edges])
 
-  // ── hit-test helper ───────────────────────────────────────────────────────
+    syncLabels()
+  }, [edges, nodes, syncLabels])
+
   const pickNode = useCallback((clientX, clientY) => {
     const s = stateRef.current
     const mount = mountRef.current
-    if (!mount || !s.camera || !s.scene) return null
+    if (!mount || !s.camera) return null
 
-    const rect   = mount.getBoundingClientRect()
-    const mouse  = new THREE.Vector2(
+    const rect = mount.getBoundingClientRect()
+    const pointer = new THREE.Vector2(
       ((clientX - rect.left) / rect.width) * 2 - 1,
       -((clientY - rect.top) / rect.height) * 2 + 1,
     )
-    const ray = new THREE.Raycaster()
-    ray.setFromCamera(mouse, s.camera)
-    ray.params.Points = { threshold: 6 }
 
-    const meshObjs = s.meshes.map(m => m.mesh)
-    const unique   = [...new Set(meshObjs)]
-    const hits     = ray.intersectObjects(unique, false)
+    s.raycaster.setFromCamera(pointer, s.camera)
+    const uniqueMeshes = [...new Set(s.meshes.map((entry) => entry.mesh))]
+    const hits = s.raycaster.intersectObjects(uniqueMeshes, false)
     if (!hits.length) return null
 
-    const hit      = hits[0]
-    const iIdx     = hit.instanceId
-    const hitMesh  = hit.object
-    const entry    = s.meshes.find(m => m.mesh === hitMesh && m.localIdx === iIdx)
-    return entry ? entry.node : null
+    const hit = hits[0]
+    const match = s.meshes.find((entry) => entry.mesh === hit.object && entry.localIndex === hit.instanceId)
+    return match?.node || null
   }, [])
 
-  // ── pulse selected / hovered nodes ───────────────────────────────────────
   const setNodeScale = useCallback((nodeId, scale) => {
-    const s   = stateRef.current
-    const ref = s.instanceMap[nodeId]
-    if (!ref) return
-    const entry = s.meshes.find(m => m.mesh === ref.mesh && m.localIdx === ref.localIdx)
+    const s = stateRef.current
+    const mapped = s.instanceMap[nodeId]
+    if (!mapped) return
+    const entry = s.meshes.find((item) => item.mesh === mapped.mesh && item.localIndex === mapped.localIndex)
     if (!entry) return
+
     s.dummy.position.copy(entry.position)
     s.dummy.scale.setScalar(scale)
     s.dummy.updateMatrix()
-    ref.mesh.setMatrixAt(ref.localIdx, s.dummy.matrix)
-    ref.mesh.instanceMatrix.needsUpdate = true
+    mapped.mesh.setMatrixAt(mapped.localIndex, s.dummy.matrix)
+    mapped.mesh.instanceMatrix.needsUpdate = true
   }, [])
 
-  // ── highlight edges connected to selection ────────────────────────────────
-  const highlightEdges = useCallback((selectedId) => {
+  const highlightEdges = useCallback((nodeId) => {
     const s = stateRef.current
-    // remove old highlight group
-    const old = s.nodeGroup.getObjectByName('highlight-edges')
-    if (old) s.nodeGroup.remove(old)
-    if (!selectedId) return
+    const existing = s.nodeGroup.getObjectByName('highlight-edges')
+    if (existing) s.nodeGroup.remove(existing)
+    if (!nodeId) return
 
     const idToPos = {}
-    s.meshes.forEach(m => { idToPos[m.node.id] = m.position })
+    s.meshes.forEach((entry) => { idToPos[entry.node.id] = entry.position })
 
-    const verts = []
-    edges.forEach(e => {
-      if (e.source !== selectedId && e.target !== selectedId) return
-      const a = idToPos[e.source], b = idToPos[e.target]
+    const vertices = []
+    edges.forEach((edge) => {
+      if (edge.source !== nodeId && edge.target !== nodeId) return
+      const a = idToPos[edge.source]
+      const b = idToPos[edge.target]
       if (!a || !b) return
-      verts.push(a.x, a.y, a.z, b.x, b.y, b.z)
+      vertices.push(a.x, a.y, a.z, b.x, b.y, b.z)
     })
-    if (!verts.length) return
 
-    const geo = new THREE.BufferGeometry()
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3))
-    const mat = new THREE.LineBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.85 })
-    const lines = new THREE.LineSegments(geo, mat)
+    if (!vertices.length) return
+
+    const geometry = new THREE.BufferGeometry()
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3))
+    const material = new THREE.LineBasicMaterial({
+      color: 0xf7c45f,
+      transparent: true,
+      opacity: 0.75,
+    })
+    const lines = new THREE.LineSegments(geometry, material)
     lines.name = 'highlight-edges'
     s.nodeGroup.add(lines)
   }, [edges])
 
-  // ── animation loop ────────────────────────────────────────────────────────
   const startLoop = useCallback(() => {
     const s = stateRef.current
+
     const tick = () => {
       s.frameId = requestAnimationFrame(tick)
-      if (s.autoRotate && !s.drag) {
-        s.nodeGroup.rotation.y += 0.0012
-        s.edgeGroup.rotation.y += 0.0012
-      }
-      s.renderer?.render(s.scene, s.camera)
-    }
-    tick()
-  }, [])
 
-  // ── mouse events ──────────────────────────────────────────────────────────
-  const onMouseDown = useCallback((e) => {
+      if (s.autoRotate && !s.drag) {
+        s.nodeGroup.rotation.y += 0.0009
+        s.edgeGroup.rotation.y += 0.0009
+      }
+
+      s.renderer?.render(s.scene, s.camera)
+      syncLabels()
+    }
+
+    tick()
+  }, [syncLabels])
+
+  const onMouseDown = useCallback((event) => {
     const s = stateRef.current
     s.drag = false
-    s.dragStart = { x: e.clientX, y: e.clientY }
+    s.dragStart = { x: event.clientX, y: event.clientY }
     s.rotStart = { x: s.nodeGroup.rotation.x, y: s.nodeGroup.rotation.y }
     s.autoRotate = false
 
-    const onMove = (mv) => {
-      const dx = mv.clientX - s.dragStart.x
-      const dy = mv.clientY - s.dragStart.y
+    const onMove = (moveEvent) => {
+      const dx = moveEvent.clientX - s.dragStart.x
+      const dy = moveEvent.clientY - s.dragStart.y
       if (Math.abs(dx) > 3 || Math.abs(dy) > 3) s.drag = true
-      s.nodeGroup.rotation.y = s.rotStart.y + dx * 0.005
-      s.nodeGroup.rotation.x = s.rotStart.x + dy * 0.005
+      s.nodeGroup.rotation.y = s.rotStart.y + dx * 0.0045
+      s.nodeGroup.rotation.x = s.rotStart.x + dy * 0.0038
       s.edgeGroup.rotation.y = s.nodeGroup.rotation.y
       s.edgeGroup.rotation.x = s.nodeGroup.rotation.x
     }
-    const onUp = (mu) => {
+
+    const onUp = (upEvent) => {
       window.removeEventListener('mousemove', onMove)
       window.removeEventListener('mouseup', onUp)
+
       if (!s.drag) {
-        // click
-        const hit = pickNode(mu.clientX, mu.clientY)
+        const hit = pickNode(upEvent.clientX, upEvent.clientY)
         if (hit) {
-          if (s.selected) setNodeScale(s.selected.id, 1)
+          if (s.selected && s.selected.id !== hit.id) setNodeScale(s.selected.id, 1)
           s.selected = hit
-          setNodeScale(hit.id, 2.2)
+          setNodeScale(hit.id, 1.9)
           highlightEdges(hit.id)
           onNodeClick?.(hit)
         } else {
@@ -313,27 +454,28 @@ export default function Globe3D({ nodes = [], edges = [], onNodeClick, onNodeHov
           s.selected = null
           highlightEdges(null)
           onNodeClick?.(null)
-          // resume auto-rotate after 3 s idle
-          setTimeout(() => { stateRef.current.autoRotate = true }, 3000)
+          setTimeout(() => { stateRef.current.autoRotate = true }, 1800)
         }
       } else {
-        setTimeout(() => { stateRef.current.autoRotate = true }, 4000)
+        setTimeout(() => { stateRef.current.autoRotate = true }, 2600)
       }
     }
+
     window.addEventListener('mousemove', onMove)
     window.addEventListener('mouseup', onUp)
-  }, [pickNode, setNodeScale, highlightEdges, onNodeClick])
+  }, [highlightEdges, onNodeClick, pickNode, setNodeScale])
 
-  // hover glow
-  const onMouseMove = useCallback((e) => {
+  const onMouseMove = useCallback((event) => {
     const s = stateRef.current
-    if (s.drag) return
-    const hit = pickNode(e.clientX, e.clientY)
     const mount = mountRef.current
+    if (s.drag) return
+
+    const hit = pickNode(event.clientX, event.clientY)
     if (hit) {
-      if (s.hovered && s.hovered.id !== hit.id && s.hovered.id !== s.selected?.id)
+      if (s.hovered && s.hovered.id !== hit.id && s.hovered.id !== s.selected?.id) {
         setNodeScale(s.hovered.id, 1)
-      if (hit.id !== s.selected?.id) setNodeScale(hit.id, 1.6)
+      }
+      if (hit.id !== s.selected?.id) setNodeScale(hit.id, 1.32)
       if (s.hovered?.id !== hit.id) onNodeHover?.(hit)
       s.hovered = hit
       if (mount) mount.style.cursor = 'pointer'
@@ -343,51 +485,56 @@ export default function Globe3D({ nodes = [], edges = [], onNodeClick, onNodeHov
       s.hovered = null
       if (mount) mount.style.cursor = 'default'
     }
-  }, [pickNode, setNodeScale, onNodeHover])
+  }, [onNodeHover, pickNode, setNodeScale])
 
-  // scroll to zoom
-  const onWheel = useCallback((e) => {
+  const onWheel = useCallback((event) => {
     const s = stateRef.current
     if (!s.camera) return
-    s.camera.position.z = Math.max(200, Math.min(900, s.camera.position.z + e.deltaY * 0.3))
+    s.camera.position.z = Math.max(240, Math.min(760, s.camera.position.z + event.deltaY * 0.28))
   }, [])
 
-  // ── resize ────────────────────────────────────────────────────────────────
   useEffect(() => {
     const mount = mountRef.current
-    if (!mount) return
-    const obs = new ResizeObserver(() => {
+    if (!mount) return undefined
+
+    const observer = new ResizeObserver(() => {
       const s = stateRef.current
       if (!s.renderer || !s.camera) return
-      s.renderer.setSize(mount.clientWidth, mount.clientHeight)
-      s.camera.aspect = mount.clientWidth / mount.clientHeight
+      const width = mount.clientWidth
+      const height = mount.clientHeight
+      s.renderer.setSize(width, height)
+      s.camera.aspect = width / height
       s.camera.updateProjectionMatrix()
+      syncLabels()
     })
-    obs.observe(mount)
-    return () => obs.disconnect()
-  }, [])
 
-  // ── main setup / teardown ─────────────────────────────────────────────────
+    observer.observe(mount)
+    return () => observer.disconnect()
+  }, [syncLabels])
+
   useEffect(() => {
-    if (!nodes.length) return
+    if (!nodes.length) return undefined
     buildScene()
     startLoop()
+
     return () => {
       const s = stateRef.current
       if (s.frameId) cancelAnimationFrame(s.frameId)
     }
-  }, [buildScene, startLoop, nodes, edges])
+  }, [buildScene, edges, nodes, startLoop])
 
-  // cleanup renderer on unmount
-  useEffect(() => {
-    return () => {
-      const s = stateRef.current
-      if (s.frameId) cancelAnimationFrame(s.frameId)
-      if (s.renderer) {
-        s.renderer.dispose()
-        s.renderer.domElement.remove()
-        s.renderer = null
-      }
+  useEffect(() => () => {
+    const s = stateRef.current
+    if (s.frameId) cancelAnimationFrame(s.frameId)
+    if (s.renderer) {
+      s.renderer.dispose()
+      s.renderer.domElement.remove()
+      s.renderer = null
+    }
+    if (s.labelLayer) {
+      s.labelLayer.remove()
+      s.labelLayer = null
+      s.labelPool = []
     }
   }, [])
 

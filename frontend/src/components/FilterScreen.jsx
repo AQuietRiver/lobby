@@ -82,7 +82,6 @@ export default function FilterScreen({ nodes, loading, onExplore }) {
 
   const toggle = (id) => {
     if (id === 'all') {
-      // "all" is exclusive
       setSelected(prev => prev.has('all') ? new Set() : new Set(['all']))
       return
     }
@@ -99,49 +98,57 @@ export default function FilterScreen({ nodes, loading, onExplore }) {
 
   return (
     <div className="filter-screen">
-      <div className="filter-screen-inner">
-        <div className="filter-hero">
-          <div className="filter-hero-eyebrow">Political Influence Tracker</div>
-          <h1 className="filter-hero-title">LobbyTrace</h1>
-          <p className="filter-hero-sub">
-            Select one or more categories to build your sphere of influence.
-          </p>
+      {/* ── Left sidebar panel ── */}
+      <aside className="filter-sidebar">
+        <div className="filter-sidebar-header">
+          <div className="filter-sidebar-logo">LobbyTrace</div>
+          <div className="filter-sidebar-tagline">Political Influence Tracker</div>
         </div>
 
-        <div className="category-grid">
+        <div className="filter-sidebar-section-label">Filter Categories</div>
+
+        <div className="filter-sidebar-list">
           {CATEGORIES.map(cat => {
             const isSelected = selected.has(cat.id)
             const count = counts[cat.id] ?? 0
             return (
               <button
                 key={cat.id}
-                className={`category-card${isSelected ? ' selected' : ''}`}
+                className={`filter-sidebar-item${isSelected ? ' selected' : ''}`}
                 style={{ '--cat-color': cat.color }}
                 onClick={() => toggle(cat.id)}
                 disabled={loading && count === 0}
               >
-                <span className="category-icon">{cat.icon}</span>
-                <div className="category-body">
-                  <span className="category-label">{cat.label}</span>
-                  <span className="category-sub">{cat.sub}</span>
+                <span className="filter-sidebar-icon">{cat.icon}</span>
+                <div className="filter-sidebar-item-body">
+                  <span className="filter-sidebar-item-label">{cat.label}</span>
+                  <span className="filter-sidebar-item-sub">{cat.sub}</span>
                 </div>
-                <span className="category-count">
-                  {loading ? '…' : count.toLocaleString()}
-                </span>
-                {isSelected && <span className="category-check">✓</span>}
+                <div className="filter-sidebar-item-right">
+                  <span className="filter-sidebar-item-count">
+                    {loading ? '…' : count.toLocaleString()}
+                  </span>
+                  {isSelected && <span className="filter-sidebar-check">✓</span>}
+                </div>
               </button>
             )
           })}
         </div>
 
-        <div className={`explore-cta${selected.size > 0 ? ' visible' : ''}`}>
-          <div className="explore-tags">
-            {selectedCats.map(c => (
-              <span key={c.id} className="explore-tag" style={{ color: c.color, borderColor: `${c.color}44`, background: `${c.color}18` }}>
-                {c.label}
-              </span>
-            ))}
-          </div>
+        <div className={`filter-sidebar-cta${selected.size > 0 ? ' visible' : ''}`}>
+          {selectedCats.length > 0 && (
+            <div className="filter-sidebar-tags">
+              {selectedCats.map(c => (
+                <span
+                  key={c.id}
+                  className="explore-tag"
+                  style={{ color: c.color, borderColor: `${c.color}44`, background: `${c.color}18` }}
+                >
+                  {c.label}
+                </span>
+              ))}
+            </div>
+          )}
           <button
             className="explore-btn"
             onClick={() => onExplore(selectedCats)}
@@ -150,7 +157,49 @@ export default function FilterScreen({ nodes, loading, onExplore }) {
             Explore Sphere →
           </button>
         </div>
-      </div>
+      </aside>
+
+      {/* ── Main content area ── */}
+      <main className="filter-main">
+        <div className="filter-hero">
+          <div className="filter-hero-eyebrow">Political Influence Tracker</div>
+          <h1 className="filter-hero-title">LobbyTrace</h1>
+          <p className="filter-hero-sub">
+            Map the hidden connections between politicians, lobbyists, PACs, and legislation.
+            Select categories from the panel to build your sphere of influence.
+          </p>
+        </div>
+
+        <div className="filter-main-instructions">
+          <div className="filter-instruction-step">
+            <span className="filter-instruction-num">1</span>
+            <div>
+              <strong>Choose categories</strong>
+              <p>Select one or more filter categories from the left panel.</p>
+            </div>
+          </div>
+          <div className="filter-instruction-step">
+            <span className="filter-instruction-num">2</span>
+            <div>
+              <strong>Explore the sphere</strong>
+              <p>Rotate, zoom, and click nodes to reveal connections.</p>
+            </div>
+          </div>
+          <div className="filter-instruction-step">
+            <span className="filter-instruction-num">3</span>
+            <div>
+              <strong>Dive into webs</strong>
+              <p>Click any node to open its full network of influence.</p>
+            </div>
+          </div>
+        </div>
+
+        {selected.size === 0 && (
+          <div className="filter-main-hint">
+            ← Select filters from the panel to begin
+          </div>
+        )}
+      </main>
     </div>
   )
 }

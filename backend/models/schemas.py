@@ -108,6 +108,27 @@ class GraphResponse(BaseModel):
     edges: list[GraphEdge]
 
 
+class MoneyTrailSegment(BaseModel):
+    edge_id: str
+    source: str
+    target: str
+    type: str
+    amount: float | None = None
+    date: str | None = None
+    source_dataset: str | None = None
+    source_record_id: str | None = None
+
+
+class MoneyTrail(BaseModel):
+    path: list[str]
+    labels: list[str]
+    hops: int
+    total_amount: float
+    weakest_link_amount: float
+    traceable_hops: int
+    segments: list[MoneyTrailSegment]
+
+
 # ── Analysis schemas ──────────────────────────────────────────────────────────
 
 class ShellCorpPath(BaseModel):

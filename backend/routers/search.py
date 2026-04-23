@@ -42,6 +42,9 @@ def _build_description(node: dict) -> str:
     if node_type in ("organization", "shell_corp"):
         llc = " (LLC)" if node.get("is_llc") else ""
         return f"{node.get('industry', 'Unknown')} industry{llc}"
+    if node_type == "donor":
+        employer = node.get("employer") or "unknown employer"
+        return f"Donor linked to {employer}"
     if node_type == "representative":
         return f"{node.get('party', '?')}-{node.get('state', '?')}, {node.get('chamber', '')}"
     if node_type == "pac":

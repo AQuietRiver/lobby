@@ -31,7 +31,7 @@ from models.relationships import (
     RepresentativeDisclosureLink,
     Vote,
 )
-from models.schemas import GraphEdge, GraphNode, GraphResponse, ShellCorpPath
+from models.schemas import GraphEdge, GraphNode, GraphResponse, MoneyTrail, MoneyTrailSegment, ShellCorpPath
 
 _graph: nx.DiGraph = nx.DiGraph()
 _CACHE_TTL_SECONDS = 3600
@@ -237,6 +237,19 @@ async def load_graph_from_db(session_factory) -> dict[str, int]:
                 filing_date=activity.filing_date.isoformat() if activity.filing_date else None,
                 description=activity.description,
             )
+            graph.add_edge(
+                activity.organization_id,
+                activity.lobbyist_id,
+                id=f"paid_{activity.id}",
+                type="PAID_TO_LOBBY",
+                amount=activity.amount,
+                issue_area=activity.issue_area,
+                filing_date=activity.filing_date.isoformat() if activity.filing_date else None,
+                description=activity.description,
+                source_dataset="postgres_lobbying_activities",
+                source_record_id=activity.lda_filing_id,
+                traceable=bool(activity.amount),
+            )
 
     for vote in votes:
         if graph.has_node(vote.representative_id) and graph.has_node(vote.bill_id):
@@ -369,7 +382,7 @@ def get_follow_money(limit: int = 25, max_nodes: int = 100) -> dict[str, Any]:
             (
                 (source, target, attrs)
                 for source, target, attrs in _graph.edges(data=True)
-                if attrs.get("type") == "DONATED_TO"
+                if attrs.get("type") in {"DONATED_TO", "PAID_TO_LOBBY"}
             ),
             key=lambda item: item[2].get("amount", 0) or 0,
             reverse=True,
@@ -384,7 +397,7 @@ def get_follow_money(limit: int = 25, max_nodes: int = 100) -> dict[str, Any]:
         return {
             "mode": "money",
             "title": "Follow the Money",
-            "subtitle": f"Top {len(donation_edges)} donation links ranked by amount",
+            "subtitle": f"Top {len(donation_edges)} monetary links ranked by amount",
             "nodes": response.nodes,
             "edges": response.edges,
         }
@@ -486,6 +499,54 @@ def trace_money_path(donor_id: str, recipient_id: str, max_hops: int = 5) -> lis
     return sorted(paths, key=lambda item: (-item.suspicion_score, item.hops))
 
 
+def get_money_trail_details(donor_id: str, recipient_id: str, max_hops: int = 5) -> list[MoneyTrail]:
+    if donor_id not in _graph or recipient_id not in _graph:
+        return []
+
+    money_graph = nx.DiGraph(
+        (u, v, d)
+        for u, v, d in _graph.edges(data=True)
+        if d.get("type") in {"DONATED_TO", "PAID_TO_LOBBY"} and float(d.get("amount", 0) or 0) > 0
+    )
+
+    trails: list[MoneyTrail] = []
+    try:
+        for path in nx.all_simple_paths(money_graph, donor_id, recipient_id, cutoff=max_hops):
+            segments: list[MoneyTrailSegment] = []
+            amounts: list[float] = []
+
+            for source, target in zip(path, path[1:]):
+                attrs = money_graph.get_edge_data(source, target) or {}
+                amount = float(attrs.get("amount", 0) or 0)
+                if amount > 0:
+                    amounts.append(amount)
+                segments.append(MoneyTrailSegment(
+                    edge_id=attrs.get("id", f"{source}__{target}"),
+                    source=source,
+                    target=target,
+                    type=attrs.get("type", "RELATED_TO"),
+                    amount=amount or None,
+                    date=attrs.get("date") or attrs.get("filing_date"),
+                    source_dataset=attrs.get("source_dataset"),
+                    source_record_id=attrs.get("source_record_id"),
+                ))
+
+            weakest_link = min(amounts) if amounts else 0.0
+            trails.append(MoneyTrail(
+                path=path,
+                labels=[_graph.nodes.get(node_id, {}).get("label", node_id) for node_id in path],
+                hops=len(path) - 1,
+                total_amount=round(weakest_link, 2),
+                weakest_link_amount=round(weakest_link, 2),
+                traceable_hops=len(amounts),
+                segments=segments,
+            ))
+    except (nx.NodeNotFound, nx.NetworkXError):
+        return []
+
+    return sorted(trails, key=lambda item: (-item.traceable_hops, -item.total_amount, item.hops))
+
+
 def _slice_full_graph(limit: int, offset: int) -> GraphResponse:
     node_ids = list(_graph.nodes)[offset: offset + limit]
     subgraph = _graph.subgraph(node_ids).copy()
@@ -539,6 +600,7 @@ def _node_priority(node_id: str) -> float:
         "pac": 4,
         "organization": 3,
         "shell_corp": 3.5,
+        "donor": 2.5,
         "lobbyist": 2,
         "bill": 1,
         "report": 2.5,

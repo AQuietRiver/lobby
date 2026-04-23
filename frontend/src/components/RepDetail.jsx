@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 const PARTY_COLOR = { R: '#ef4444', D: '#3b82f6', I: '#6b7280', default: '#6b7280' }
 const TYPE_LABEL = {
@@ -10,6 +10,7 @@ const TYPE_LABEL = {
   bill:           'Bill',
   report:         'Report',
   disclosure:     'Disclosure',
+  donor:          'Donor',
 }
 const TYPE_COLOR = {
   representative: '#60a5fa',
@@ -20,6 +21,7 @@ const TYPE_COLOR = {
   bill:           '#4ade80',
   report:         '#a78bfa',
   disclosure:     '#2dd4bf',
+  donor:          '#f7d78a',
 }
 
 function fmt(n) {
@@ -35,6 +37,10 @@ function fmtMoney(n) {
 }
 
 export default function RepDetail({ node, nodes, edges, onClose, onNavigateTo }) {
+  const [expandedSections, setExpandedSections] = useState({})
+  useEffect(() => {
+    setExpandedSections({})
+  }, [node?.id])
   const nodeMap = useMemo(() => {
     const m = {}
     nodes.forEach(n => { m[n.id] = n })
@@ -42,12 +48,13 @@ export default function RepDetail({ node, nodes, edges, onClose, onNavigateTo })
   }, [nodes])
 
   const connections = useMemo(() => {
-    if (!node) return { votes: [], donors: [], lobbyists: [], recipients: [], related: [] }
+    if (!node) return { votes: [], donors: [], lobbyists: [], recipients: [], bills: [], related: [] }
 
     const votes = []
     const donors = []
     const lobbyists = []
     const recipients = []
+    const bills = []
     const related = []
 
     edges.forEach(e => {
@@ -62,11 +69,13 @@ export default function RepDetail({ node, nodes, edges, onClose, onNavigateTo })
       const t = e.type || e.relation || ''
       if (t === 'VOTED_FOR' || t === 'VOTED_AGAINST' || t === 'ABSTAINED') {
         votes.push({ edge: e, bill: other, stance: t })
+      } else if ((t === 'INFLUENCES_BILL' || t === 'BACKS_BILL') && other.type === 'bill') {
+        bills.push({ edge: e, bill: other, source: isSource ? node : other })
       } else if (t === 'DONATED_TO' && isTarget) {
         donors.push({ edge: e, donor: other })
       } else if (t === 'DONATED_TO' && isSource) {
         recipients.push({ edge: e, recipient: other })
-      } else if (t === 'LOBBIED_FOR') {
+      } else if (t === 'LOBBIED_FOR' || t === 'PAID_TO_LOBBY') {
         lobbyists.push({ edge: e, lobbyist: isSource ? other : node, client: isSource ? node : other, other })
       } else {
         related.push({ edge: e, other })
@@ -79,8 +88,14 @@ export default function RepDetail({ node, nodes, edges, onClose, onNavigateTo })
     })
     const amt = e => e.amount || e.data?.amount || 0
     donors.sort((a, b) => amt(b.edge) - amt(a.edge))
+    recipients.sort((a, b) => amt(b.edge) - amt(a.edge))
+    bills.sort((a, b) => {
+      const scoreA = (a.edge.confidence || a.edge.data?.confidence || 0) * 1000 + amt(a.edge)
+      const scoreB = (b.edge.confidence || b.edge.data?.confidence || 0) * 1000 + amt(b.edge)
+      return scoreB - scoreA
+    })
 
-    return { votes, donors, lobbyists, recipients, related }
+    return { votes, donors, lobbyists, recipients, bills, related }
   }, [node, edges, nodeMap])
 
   if (!node) return null
@@ -92,10 +107,29 @@ export default function RepDetail({ node, nodes, edges, onClose, onNavigateTo })
   const isBill = node.type === 'bill'
   const isPac = node.type === 'pac'
   const isLobbyist = node.type === 'lobbyist'
+  const isOrgLike = node.type === 'organization' || node.type === 'shell_corp' || node.type === 'donor'
   const partyColor = PARTY_COLOR[party] || PARTY_COLOR.default
   const typeColor = TYPE_COLOR[node.type] || '#888'
+  const individualLobbyists = node.individual_lobbyists || node.data?.individual_lobbyists || []
+  const openSecretsIssues = node.opensecrets_issue_labels || node.data?.opensecrets_issue_labels || []
+  const openSecretsYears = node.opensecrets_years || node.data?.opensecrets_years || []
+  const parentOrg = node.parent_org || node.data?.parent_org
+  const industryCode = node.industry_code || node.data?.industry_code
 
   const totalDonations = connections.donors.reduce((s, d) => s + (d.edge.amount || d.edge.data?.amount || 0), 0)
+  const totalOutgoing = connections.recipients.reduce((s, d) => s + (d.edge.amount || d.edge.data?.amount || 0), 0)
+  const allConnectionCount = (
+    connections.votes.length +
+    connections.donors.length +
+    connections.lobbyists.length +
+    connections.recipients.length +
+    connections.bills.length +
+    connections.related.length
+  )
+
+  function toggleSection(key) {
+    setExpandedSections((current) => ({ ...current, [key]: !current[key] }))
+  }
 
   return (
     <div className="rep-detail">
@@ -131,6 +165,16 @@ export default function RepDetail({ node, nodes, edges, onClose, onNavigateTo })
       {isLobbyist && node.firm && (
         <div className="rep-detail-meta">{node.firm}</div>
       )}
+      {isOrgLike && (node.industry || node.employer) && (
+        <div className="rep-detail-meta">{node.industry || node.employer}</div>
+      )}
+      {(parentOrg || industryCode || openSecretsYears.length) && (
+        <div className="rep-detail-meta">
+          {[parentOrg ? `Parent: ${parentOrg}` : '', industryCode ? `Industry ${industryCode}` : '', openSecretsYears.length ? `OpenSecrets ${openSecretsYears.join(', ')}` : '']
+            .filter(Boolean)
+            .join(' · ')}
+        </div>
+      )}
 
       {/* Quick stats */}
       <div className="rep-stats-row">
@@ -150,6 +194,19 @@ export default function RepDetail({ node, nodes, edges, onClose, onNavigateTo })
         )}
         {isBill && (
           <StatPill label="Votes cast" value={fmt(connections.votes.length)} />
+        )}
+        {isLobbyist && (
+          <>
+            <StatPill label="Clients" value={fmt(connections.lobbyists.length)} />
+            <StatPill label="Bills" value={fmt(connections.bills.length)} />
+            <StatPill label="All links" value={fmt(allConnectionCount)} />
+          </>
+        )}
+        {isOrgLike && (
+          <>
+            <StatPill label="Outflow" value={fmtMoney(totalOutgoing)} />
+            <StatPill label="Bills" value={fmt(connections.bills.length)} />
+          </>
         )}
         {!isRep && !isPac && !isBill && connections.related.length > 0 && (
           <StatPill label="Connections" value={fmt(connections.related.length)} />
@@ -179,10 +236,41 @@ export default function RepDetail({ node, nodes, edges, onClose, onNavigateTo })
         </Section>
       )}
 
+      {connections.bills.length > 0 && (
+        <Section
+          title={isLobbyist ? 'Recent bills they may influence' : 'Related bills'}
+          sectionKey="bills"
+          expanded={!!expandedSections.bills}
+          onToggle={toggleSection}
+          total={connections.bills.length}
+        >
+          {sliceItems(connections.bills, !!expandedSections.bills, 8).map((item, i) => (
+            <ConnectionRow
+              key={i}
+              label={item.bill.label || item.bill.name || item.bill.id}
+              sub={[
+                item.edge.issue_area,
+                item.bill.policy_area,
+                item.edge.confidence ? `confidence ${(item.edge.confidence * 100).toFixed(0)}%` : '',
+              ].filter(Boolean).join(' · ')}
+              badge={item.edge.amount ? fmtMoney(item.edge.amount) : null}
+              badgeColor={item.edge.type === 'INFLUENCES_BILL' ? '#22c55e' : '#84cc16'}
+              onClick={() => onNavigateTo?.(item.bill)}
+            />
+          ))}
+        </Section>
+      )}
+
       {/* PAC donors */}
       {connections.donors.length > 0 && (
-        <Section title="PAC donors">
-          {connections.donors.slice(0, 8).map((d, i) => (
+        <Section
+          title="PAC donors"
+          sectionKey="donors"
+          expanded={!!expandedSections.donors}
+          onToggle={toggleSection}
+          total={connections.donors.length}
+        >
+          {sliceItems(connections.donors, !!expandedSections.donors, 8).map((d, i) => (
             <ConnectionRow
               key={i}
               label={d.donor.label || d.donor.name || d.donor.id}
@@ -197,8 +285,14 @@ export default function RepDetail({ node, nodes, edges, onClose, onNavigateTo })
 
       {/* PAC disbursements */}
       {connections.recipients.length > 0 && (
-        <Section title="Disbursements to">
-          {connections.recipients.slice(0, 8).map((r, i) => (
+        <Section
+          title="Disbursements to"
+          sectionKey="recipients"
+          expanded={!!expandedSections.recipients}
+          onToggle={toggleSection}
+          total={connections.recipients.length}
+        >
+          {sliceItems(connections.recipients, !!expandedSections.recipients, 8).map((r, i) => (
             <ConnectionRow
               key={i}
               label={r.recipient.label || r.recipient.name || r.recipient.id}
@@ -213,13 +307,60 @@ export default function RepDetail({ node, nodes, edges, onClose, onNavigateTo })
 
       {/* Lobbyists */}
       {connections.lobbyists.length > 0 && (
-        <Section title="Lobbying connections">
-          {connections.lobbyists.slice(0, 8).map((l, i) => (
+        <Section
+          title={isLobbyist ? 'All lobbying connections' : 'Lobbying connections'}
+          sectionKey="lobbyists"
+          expanded={!!expandedSections.lobbyists}
+          onToggle={toggleSection}
+          total={connections.lobbyists.length}
+        >
+          {sliceItems(connections.lobbyists, !!expandedSections.lobbyists, 8).map((l, i) => (
             <ConnectionRow
               key={i}
               label={l.other.label || l.other.name || l.other.id}
-              sub={l.other.type || ''}
+              sub={[
+                l.edge.type === 'PAID_TO_LOBBY' ? 'payment flow' : l.other.type || '',
+                l.edge.issue_area || '',
+              ].filter(Boolean).join(' · ')}
+              badge={fmtMoney(l.edge.amount || l.edge.data?.amount)}
+              badgeColor={l.edge.type === 'PAID_TO_LOBBY' ? '#f59e0b' : '#f87171'}
               onClick={() => onNavigateTo?.(l.other)}
+            />
+          ))}
+        </Section>
+      )}
+
+      {individualLobbyists.length > 0 && (
+        <Section
+          title="OpenSecrets lobbyists"
+          sectionKey="individualLobbyists"
+          expanded={!!expandedSections.individualLobbyists}
+          onToggle={toggleSection}
+          total={individualLobbyists.length}
+        >
+          {sliceItems(individualLobbyists, !!expandedSections.individualLobbyists, 8).map((name, i) => (
+            <ConnectionRow
+              key={i}
+              label={name}
+              sub="Named on OpenSecrets filing"
+            />
+          ))}
+        </Section>
+      )}
+
+      {openSecretsIssues.length > 0 && (
+        <Section
+          title="OpenSecrets issues"
+          sectionKey="openSecretsIssues"
+          expanded={!!expandedSections.openSecretsIssues}
+          onToggle={toggleSection}
+          total={openSecretsIssues.length}
+        >
+          {sliceItems(openSecretsIssues, !!expandedSections.openSecretsIssues, 8).map((issue, i) => (
+            <ConnectionRow
+              key={i}
+              label={issue}
+              sub="Issue area from exact filing data"
             />
           ))}
         </Section>
@@ -227,8 +368,14 @@ export default function RepDetail({ node, nodes, edges, onClose, onNavigateTo })
 
       {/* Other connections */}
       {connections.related.length > 0 && (
-        <Section title="Other connections">
-          {connections.related.slice(0, 6).map((r, i) => (
+        <Section
+          title={isLobbyist ? 'Other linked entities' : 'Other connections'}
+          sectionKey="related"
+          expanded={!!expandedSections.related}
+          onToggle={toggleSection}
+          total={connections.related.length}
+        >
+          {sliceItems(connections.related, !!expandedSections.related, 6).map((r, i) => (
             <ConnectionRow
               key={i}
               label={r.other.label || r.other.name || r.other.id}
@@ -240,11 +387,17 @@ export default function RepDetail({ node, nodes, edges, onClose, onNavigateTo })
       )}
 
       {connections.votes.length === 0 && connections.donors.length === 0 &&
-       connections.lobbyists.length === 0 && connections.related.length === 0 && (
+       connections.lobbyists.length === 0 && connections.bills.length === 0 &&
+       connections.related.length === 0 && individualLobbyists.length === 0 &&
+       openSecretsIssues.length === 0 && (
         <div className="rep-detail-empty">No connections loaded for this node.</div>
       )}
     </div>
   )
+}
+
+function sliceItems(items, expanded, count) {
+  return expanded ? items : items.slice(0, count)
 }
 
 function StatPill({ label, value }) {
@@ -257,10 +410,17 @@ function StatPill({ label, value }) {
   )
 }
 
-function Section({ title, children }) {
+function Section({ title, children, sectionKey, expanded, onToggle, total }) {
   return (
     <div className="rep-section">
-      <div className="rep-section-title">{title}</div>
+      <div className="rep-section-head">
+        <div className="rep-section-title">{title}</div>
+        {total > 8 && (
+          <button className="rep-section-toggle" onClick={() => onToggle?.(sectionKey)}>
+            {expanded ? 'Show less' : `Show all (${total})`}
+          </button>
+        )}
+      </div>
       <div className="rep-section-list">{children}</div>
     </div>
   )
