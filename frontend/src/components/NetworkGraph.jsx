@@ -2,25 +2,29 @@ import { useEffect, useMemo, useRef } from 'react'
 import * as d3 from 'd3'
 
 export const NODE_COLORS = {
-  lobbyist: '#ef4444',
-  representative: '#3b82f6',
-  organization: '#eab308',
-  pac: '#f97316',
-  shell_corp: '#6b7280',
-  bill: '#22c55e',
-  report: '#8b5cf6',
-  disclosure: '#14b8a6',
+  lobbyist:          '#ef4444',
+  representative:    '#3b82f6',
+  organization:      '#eab308',
+  pac:               '#f97316',
+  shell_corp:        '#6b7280',
+  bill:              '#22c55e',
+  report:            '#8b5cf6',
+  disclosure:        '#14b8a6',
+  foreign_principal: '#f43f5e',
+  contract:          '#38bdf8',
 }
 
 const NODE_RADIUS = {
-  lobbyist: 14,
-  representative: 18,
-  organization: 15,
-  pac: 16,
-  shell_corp: 12,
-  bill: 12,
-  report: 11,
-  disclosure: 10,
+  lobbyist:          14,
+  representative:    18,
+  organization:      15,
+  pac:               16,
+  shell_corp:        12,
+  bill:              12,
+  report:            11,
+  disclosure:        10,
+  foreign_principal: 14,
+  contract:          11,
 }
 
 const EDGE_COLORS = {
@@ -35,7 +39,9 @@ const EDGE_COLORS = {
   AFFILIATED_WITH: '#9ca3af',
   FILED_BY: '#f97316',
   HAS_DISCLOSURE: '#14b8a6',
-  HAS_REPORT: '#8b5cf6',
+  HAS_REPORT:     '#8b5cf6',
+  REPRESENTS:     '#f43f5e',
+  WON_CONTRACT:   '#38bdf8',
 }
 
 const TRANSITION_MS = 420

@@ -56,7 +56,7 @@ export default function RepDetail({ node, nodes, edges, onClose, onNavigateTo, o
   }, [nodes])
 
   const connections = useMemo(() => {
-    if (!node) return { votes: [], donors: [], lobbyists: [], recipients: [], bills: [], related: [], influenceLinks: [] }
+    if (!node) return { votes: [], donors: [], lobbyists: [], recipients: [], bills: [], related: [], contracts: [], foreign: [], influenceLinks: [] }
 
     const votes = []
     const donors = []
@@ -64,6 +64,8 @@ export default function RepDetail({ node, nodes, edges, onClose, onNavigateTo, o
     const recipients = []
     const bills = []
     const related = []
+    const contracts = []
+    const foreign = []
     const influenceLinks = []
     const affiliationTypes = new Set(['AFFILIATED_WITH', 'OWNS', 'FILED_BY', 'LOBBIED_FOR', 'PAID_TO_LOBBY'])
     const billEdgeTypes = new Set(['INFLUENCES_BILL', 'BACKS_BILL'])
@@ -103,6 +105,10 @@ export default function RepDetail({ node, nodes, edges, onClose, onNavigateTo, o
         recipients.push({ edge: e, recipient: other })
       } else if (t === 'LOBBIED_FOR' || t === 'PAID_TO_LOBBY') {
         lobbyists.push({ edge: e, lobbyist: isSource ? other : node, client: isSource ? node : other, other })
+      } else if (t === 'WON_CONTRACT') {
+        contracts.push({ edge: e, contract: isSource ? other : node, org: isSource ? node : other })
+      } else if (t === 'REPRESENTS') {
+        foreign.push({ edge: e, principal: isSource ? other : node, agent: isSource ? node : other })
       } else {
         related.push({ edge: e, other })
       }
@@ -167,7 +173,14 @@ export default function RepDetail({ node, nodes, edges, onClose, onNavigateTo, o
       })
     }
 
-    return { votes, donors, lobbyists, recipients, bills, related, influenceLinks }
+    contracts.sort((a, b) => (b.edge.amount || 0) - (a.edge.amount || 0))
+    foreign.sort((a, b) => {
+      const aName = a.principal?.country || ''
+      const bName = b.principal?.country || ''
+      return aName.localeCompare(bName)
+    })
+
+    return { votes, donors, lobbyists, recipients, bills, related, contracts, foreign, influenceLinks }
   }, [node, edges, nodeMap])
 
   if (!node) return null
@@ -193,12 +206,15 @@ export default function RepDetail({ node, nodes, edges, onClose, onNavigateTo, o
 
   const totalDonations = connections.donors.reduce((s, d) => s + (d.edge.amount || d.edge.data?.amount || 0), 0)
   const totalOutgoing = connections.recipients.reduce((s, d) => s + (d.edge.amount || d.edge.data?.amount || 0), 0)
+  const totalContracts = connections.contracts.reduce((s, c) => s + (c.edge.amount || c.contract?.amount || 0), 0)
   const allConnectionCount = (
     connections.votes.length +
     connections.donors.length +
     connections.lobbyists.length +
     connections.recipients.length +
     connections.bills.length +
+    connections.contracts.length +
+    connections.foreign.length +
     connections.related.length
   )
 
@@ -281,7 +297,13 @@ export default function RepDetail({ node, nodes, edges, onClose, onNavigateTo, o
           <>
             <StatPill label="Outflow" value={fmtMoney(totalOutgoing)} />
             <StatPill label="Bills" value={fmt(connections.bills.length)} />
+            {connections.contracts.length > 0 && (
+              <StatPill label="Contracts" value={totalContracts > 0 ? fmtMoney(totalContracts) : fmt(connections.contracts.length)} />
+            )}
           </>
+        )}
+        {isLobbyist && connections.foreign.length > 0 && (
+          <StatPill label="Foreign" value={fmt(connections.foreign.length)} />
         )}
         {!isRep && !isPac && !isBill && connections.related.length > 0 && (
           <StatPill label="Connections" value={fmt(connections.related.length)} />
@@ -511,6 +533,63 @@ export default function RepDetail({ node, nodes, edges, onClose, onNavigateTo, o
       )}
 
       {/* Other connections */}
+      {detailView === 'sections' && connections.contracts.length > 0 && (
+        <Section
+          title="Federal Contracts & Grants"
+          sectionKey="contracts"
+          expanded={!!expandedSections.contracts}
+          onToggle={toggleSection}
+          total={connections.contracts.length}
+        >
+          {sliceItems(connections.contracts, !!expandedSections.contracts, 6).map((c, i) => {
+            const contract = c.contract
+            const amount = c.edge.amount || contract.amount
+            return (
+              <ConnectionRow
+                key={i}
+                label={contract.label || contract.name || contract.id}
+                sub={[
+                  contract.agency,
+                  amount ? fmtMoney(amount) : null,
+                  c.edge.date ? edgeDate(c.edge) : contract.start_date,
+                ].filter(Boolean).join(' · ')}
+                badge={contract.award_category === 'grant' ? 'Grant' : 'Contract'}
+                badgeColor="#38bdf8"
+                onClick={() => onNavigateTo?.(contract)}
+              />
+            )
+          })}
+        </Section>
+      )}
+
+      {detailView === 'sections' && connections.foreign.length > 0 && (
+        <Section
+          title="Foreign Representation (FARA)"
+          sectionKey="foreign"
+          expanded={!!expandedSections.foreign}
+          onToggle={toggleSection}
+          total={connections.foreign.length}
+        >
+          {sliceItems(connections.foreign, !!expandedSections.foreign, 6).map((f, i) => {
+            const principal = f.principal
+            return (
+              <ConnectionRow
+                key={i}
+                label={principal.label || principal.name || principal.id}
+                sub={[
+                  principal.country,
+                  principal.entity_type,
+                  f.edge.registration_date,
+                ].filter(Boolean).join(' · ')}
+                badge={principal.country || 'Foreign'}
+                badgeColor="#f43f5e"
+                onClick={() => onNavigateTo?.(principal)}
+              />
+            )
+          })}
+        </Section>
+      )}
+
       {detailView === 'sections' && connections.related.length > 0 && (
         <Section
           title={isLobbyist ? 'Other linked entities' : 'Other connections'}

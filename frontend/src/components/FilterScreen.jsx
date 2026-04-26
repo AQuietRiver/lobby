@@ -58,6 +58,22 @@ const CATEGORIES = [
     filter: n => n.type === 'shell_corp',
   },
   {
+    id: 'foreign',
+    label: 'Foreign Principals',
+    sub: 'FARA-registered foreign agents',
+    color: '#f43f5e',
+    icon: '⚑',
+    filter: n => n.type === 'foreign_principal',
+  },
+  {
+    id: 'contracts',
+    label: 'Federal Contracts',
+    sub: 'USASpending.gov awards',
+    color: '#38bdf8',
+    icon: '⬛',
+    filter: n => n.type === 'contract',
+  },
+  {
     id: 'all',
     label: 'Full Network',
     sub: 'Everything in the loaded graph',

@@ -124,6 +124,45 @@ function buildEvents(connections, node) {
     })
   })
 
+  ;(connections.contracts || []).forEach(({ edge, contract }) => {
+    const d = parseDate(edge) || (contract.start_date ? new Date(contract.start_date) : null)
+    events.push({
+      key: `contract-${edge.id || contract.id}`,
+      date: d,
+      dateSort: d ? d.getTime() : -Infinity,
+      edgeType: 'WON_CONTRACT',
+      label: contract.agency || contract.label || contract.id,
+      subLabel: [
+        contract.naics_description || contract.award_category,
+        contract.description ? contract.description.slice(0, 80) : null,
+      ].filter(Boolean).join(' · '),
+      amount: edge.amount || contract.amount || null,
+      relatedNode: contract,
+      details: [
+        contract.award_id ? `Award: ${contract.award_id}` : null,
+        contract.sub_agency || null,
+        contract.end_date ? `Ends: ${contract.end_date}` : null,
+      ].filter(Boolean),
+    })
+  })
+
+  ;(connections.foreign || []).forEach(({ edge, principal }) => {
+    const d = parseDate(edge) || (edge.registration_date ? new Date(edge.registration_date) : null)
+    events.push({
+      key: `foreign-${edge.id || principal.id}`,
+      date: d,
+      dateSort: d ? d.getTime() : -Infinity,
+      edgeType: 'REPRESENTS',
+      label: principal.label || principal.name || principal.id,
+      subLabel: [principal.country, principal.entity_type].filter(Boolean).join(' · '),
+      amount: null,
+      relatedNode: principal,
+      details: [
+        edge.registration_date ? `Registered: ${edge.registration_date}` : null,
+      ].filter(Boolean),
+    })
+  })
+
   connections.related.forEach(({ edge, other }) => {
     const d = parseDate(edge)
     events.push({
