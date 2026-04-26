@@ -22,7 +22,13 @@ const EDGE_ICON = {
 function parseDate(edge) {
   const raw = edge.date || edge.filing_date || edge.vote_date || edge.data?.date || edge.data?.filing_date
   if (!raw) return null
-  const d = new Date(raw)
+  const s = String(raw).trim()
+  // FEC compact MMDDYYYY format e.g. "10152025"
+  if (/^\d{8}$/.test(s)) {
+    const d = new Date(`${s.slice(4)}-${s.slice(0, 2)}-${s.slice(2, 4)}`)
+    return isNaN(d.getTime()) ? null : d
+  }
+  const d = new Date(s)
   return isNaN(d.getTime()) ? null : d
 }
 
@@ -43,6 +49,10 @@ function buildEvents(connections, node) {
 
   connections.donors.forEach(({ edge, donor }) => {
     const d = parseDate(edge)
+    const amt = edge.amount || edge.data?.amount || null
+    const txCount = edge.purpose
+      ? edge.purpose.split(',').filter(s => s.trim()).length
+      : null
     events.push({
       key: `donor-${edge.id || donor.id}`,
       date: d,
@@ -50,11 +60,14 @@ function buildEvents(connections, node) {
       edgeType: 'DONATED_TO',
       label: donor.label || donor.name || donor.id,
       subLabel: donor.type || '',
-      amount: edge.amount || edge.data?.amount || null,
+      amount: amt,
       relatedNode: donor,
       details: [
+        amt    ? `Total disbursed: ${fmtMoney(amt)}` : null,
+        d      ? `Most recent: ${fmtDate(d)}` : null,
+        txCount > 1 ? `${txCount} FEC transactions on record` : null,
         edge.cycle ? `Cycle: ${edge.cycle}` : null,
-        edge.fec_transaction_id ? `FEC: ${edge.fec_transaction_id}` : null,
+        edge.fec_transaction_id ? `FEC ID: ${edge.fec_transaction_id}` : null,
         edge.description || null,
       ].filter(Boolean),
     })

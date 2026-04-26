@@ -38,7 +38,13 @@ function fmtMoney(n) {
 function edgeDate(edge) {
   const raw = edge.date || edge.filing_date || edge.vote_date || edge.data?.date
   if (!raw) return null
-  const d = new Date(raw)
+  const s = String(raw).trim()
+  // FEC compact MMDDYYYY format e.g. "10152025"
+  if (/^\d{8}$/.test(s)) {
+    const d = new Date(`${s.slice(4)}-${s.slice(0, 2)}-${s.slice(2, 4)}`)
+    if (!isNaN(d.getTime())) return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+  }
+  const d = new Date(s)
   if (isNaN(d.getTime())) return null
   return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
 }
