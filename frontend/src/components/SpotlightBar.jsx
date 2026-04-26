@@ -31,11 +31,13 @@ function pct(score) {
 }
 
 function shortName(node) {
-  const name = node.label || node.name || node.id
+  if (!node) return ''
+  const name = node.label || node.name || node.id || ''
   return name.length > 32 ? name.slice(0, 30) + '…' : name
 }
 
 function repMeta(node) {
+  if (!node) return ''
   const parts = []
   if (node.party) parts.push(node.party)
   if (node.state) parts.push(node.state)
@@ -46,6 +48,7 @@ function repMeta(node) {
 // ── Single-pass stats computation ─────────────────────────────────────────────
 function computeSpotlights(nodes, edges) {
   if (!nodes.length || !edges.length) return null
+  try {
 
   const nodeMap = new Map(nodes.map(n => [n.id, n]))
 
@@ -188,7 +191,11 @@ function computeSpotlights(nodes, edges) {
     if (score > bestForeignScore) { bestForeignScore = score; foreignEntity = { node, count, spend } }
   }
 
-  return { biggestInfluencer, topPacRep, mostLobbied, darkMoney, topBills, roiEntity, foreignEntity }
+    return { biggestInfluencer, topPacRep, mostLobbied, darkMoney, topBills, roiEntity, foreignEntity }
+  } catch (err) {
+    console.warn('[SpotlightBar] computation error:', err)
+    return null
+  }
 }
 
 // ── Card components ────────────────────────────────────────────────────────────
