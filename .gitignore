@@ -37,12 +37,13 @@ postgres_data/
 # IDE
 .vscode/settings.json
 .idea/
-.c*l*/
-.c*d*/
 *.swp
 *.swo
 .DS_Store
 Thumbs.db
+
+# Local tool config
+.claude/
 
 # Logs
 *.log
