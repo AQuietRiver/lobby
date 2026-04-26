@@ -30,6 +30,11 @@ function pct(score) {
   return `${Math.round(score * 100)}%`
 }
 
+function isPlaceholder(node) {
+  const label = (node?.label || node?.name || '').trim().toUpperCase()
+  return !label || label === 'NONE'
+}
+
 function shortName(node) {
   if (!node) return ''
   const name = node.label || node.name || node.id || ''
@@ -127,6 +132,7 @@ function computeSpotlights(nodes, edges) {
   let biggestInfluencer = null, biggestScore = -1
   for (const node of nodes) {
     if (!INFLUENCER_TYPES.has(node.type)) continue
+    if (isPlaceholder(node)) continue
     const m  = moneyOut.get(node.id) || 0
     const ew = edgeW.get(node.id)    || 0
     const ts = latestTs.get(node.id) || 0
@@ -140,6 +146,7 @@ function computeSpotlights(nodes, edges) {
   let topPacRep = null, topPacAmt = 0
   for (const node of nodes) {
     if (node.type !== 'representative') continue
+    if (isPlaceholder(node)) continue
     const amt = pacMoneyIn.get(node.id) || 0
     if (amt > topPacAmt) { topPacAmt = amt; topPacRep = { node, amount: amt } }
   }
@@ -148,7 +155,7 @@ function computeSpotlights(nodes, edges) {
   let mostLobbied = null, mostLobbiedScore = -1
   for (const [id, stats] of lobbyTargets) {
     const node = nodeMap.get(id)
-    if (!node) continue
+    if (!node || isPlaceholder(node)) continue
     const score = stats.count * 1000 + stats.amount
     if (score > mostLobbiedScore) { mostLobbiedScore = score; mostLobbied = { node, ...stats } }
   }
@@ -157,6 +164,7 @@ function computeSpotlights(nodes, edges) {
   let darkMoney = null, darkScore = -1
   for (const node of nodes) {
     if (!['organization', 'shell_corp', 'pac'].includes(node.type)) continue
+    if (isPlaceholder(node)) continue
     const disclosure = node.disclosure_score ?? 1
     if (disclosure > 0.45) continue
     const m = (moneyOut.get(node.id) || 0) + (moneyIn.get(node.id) || 0)
@@ -179,13 +187,13 @@ function computeSpotlights(nodes, edges) {
     const ratio = won / spend
     if (ratio > bestRatio) { bestRatio = ratio; roiEntity = { node: nodeMap.get(id), spend, won, ratio } }
   }
-  if (roiEntity && !roiEntity.node) roiEntity = null
+  if (roiEntity && (!roiEntity.node || isPlaceholder(roiEntity.node))) roiEntity = null
 
   // ── 7. Foreign influence ──────────────────────────────────────────────────
   let foreignEntity = null, bestForeignScore = -1
   for (const [id, count] of foreignCount) {
     const node = nodeMap.get(id)
-    if (!node) continue
+    if (!node || isPlaceholder(node)) continue
     const spend = moneyOut.get(id) || 0
     const score = count * 10 + Math.log1p(spend)
     if (score > bestForeignScore) { bestForeignScore = score; foreignEntity = { node, count, spend } }
