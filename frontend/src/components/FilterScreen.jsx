@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import SpotlightBar from './SpotlightBar.jsx'
 
 const CATEGORIES = [
   {
@@ -117,7 +118,7 @@ function matchesIndustry(node, industry) {
   return industry.terms.some((term) => text.includes(term))
 }
 
-export default function FilterScreen({ nodes, loading, onExplore }) {
+export default function FilterScreen({ nodes, edges, loading, onExplore, onJumpToNode, onSpotlightBills }) {
   const [selected, setSelected] = useState(new Set())
   const [selectedIndustries, setSelectedIndustries] = useState(new Set())
 
@@ -194,6 +195,14 @@ export default function FilterScreen({ nodes, loading, onExplore }) {
             </div>
           </div>
         </div>
+
+        <SpotlightBar
+          nodes={nodes}
+          edges={edges || []}
+          loading={loading}
+          onJumpToNode={onJumpToNode}
+          onSpotlightBills={onSpotlightBills}
+        />
 
         <section className="filter-center-panel">
           <div className="filter-center-section">

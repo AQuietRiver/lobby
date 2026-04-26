@@ -291,6 +291,27 @@ export default function App() {
   }, [])
 
   const handleExplore = useCallback((scope) => transitionTo('globe', { scope }), [transitionTo])
+
+  const handleJumpToNode = useCallback(
+    (node) => { if (node) transitionTo('focus', { focusNode: node, detailNode: node }) },
+    [transitionTo],
+  )
+
+  const handleSpotlightBills = useCallback(
+    (billNodeIds) => {
+      if (!billNodeIds?.length) return
+      const seedSet = new Set(billNodeIds)
+      // Expand to immediate neighbors so the overview shows context, not just isolated bill nodes
+      const expandedIds = new Set(billNodeIds)
+      for (const e of allEdges) {
+        if (seedSet.has(e.source)) expandedIds.add(e.target)
+        if (seedSet.has(e.target)) expandedIds.add(e.source)
+      }
+      const spotlightFilter = { id: '_spotlight_bills', filter: (n) => expandedIds.has(n.id) }
+      transitionTo('globe', { scope: { categories: [spotlightFilter], industries: [] } })
+    },
+    [allEdges, transitionTo],
+  )
   const handleNodeClick = useCallback((node) => {
     if (!node) {
       if (!traceSourceNode) setDetailNode(null)
@@ -453,7 +474,14 @@ export default function App() {
 
       {phase === 'filter' && (
         <div className={`phase-wrap${exiting ? ' phase-exit' : ''}`}>
-          <FilterScreen nodes={allNodes} loading={dataLoading} onExplore={handleExplore} />
+          <FilterScreen
+            nodes={allNodes}
+            edges={allEdges}
+            loading={dataLoading}
+            onExplore={handleExplore}
+            onJumpToNode={handleJumpToNode}
+            onSpotlightBills={handleSpotlightBills}
+          />
           {dataError && <div className="app-load-error">{dataError}</div>}
         </div>
       )}
