@@ -14,6 +14,9 @@ const EDGE_ICON = {
   FILED_BY:        { symbol: '📋', color: '#fb923c', label: 'Filed by' },
   HAS_DISCLOSURE:  { symbol: '§',  color: '#2dd4bf', label: 'Disclosure' },
   HAS_REPORT:      { symbol: '§',  color: '#a78bfa', label: 'Report' },
+  REPRESENTS:      { symbol: '⚑',  color: '#f43f5e', label: 'Represents (foreign)' },
+  WON_CONTRACT:    { symbol: '⬛',  color: '#38bdf8', label: 'Won contract' },
+  TARGETS:         { symbol: '→',  color: '#a78bfa', label: 'Targets' },
 }
 
 function parseDate(edge) {
@@ -33,7 +36,7 @@ function fmtMoney(n) {
   return `$${Number(n).toLocaleString('en-US', { maximumFractionDigits: 0 })}`
 }
 
-const MONEY_EDGE_TYPES = new Set(['DONATED_TO', 'PAID_TO_LOBBY', 'LOBBIED_FOR'])
+const MONEY_EDGE_TYPES = new Set(['DONATED_TO', 'PAID_TO_LOBBY', 'LOBBIED_FOR', 'WON_CONTRACT'])
 
 function buildEvents(connections, node) {
   const events = []

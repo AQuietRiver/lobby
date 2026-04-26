@@ -28,9 +28,12 @@ except ImportError:
 
 from ingestion.congress_api import fetch_all_bills, fetch_bill, fetch_bills_by_type, fetch_members
 from ingestion.entity_resolution import EntityResolver
+from ingestion.fara import fetch_active_registrants, fetch_foreign_principals
 from ingestion.fec_api import fetch_committees, fetch_itemized_donations, fetch_committee_to_candidate_transfers
 from ingestion.govtrack_votes import fetch_all_member_votes
+from ingestion.irs_990 import fetch_990_data
 from ingestion.lda_api import fetch_filings, fetch_registrations
+from ingestion.usaspending import fetch_contracts
 
 CACHE_DIR = Path(__file__).parent / "cache"
 CACHE_DIR.mkdir(exist_ok=True)
@@ -178,6 +181,48 @@ def _dedupe(records: list[dict], key: str) -> list[dict]:
     return out
 
 
+async def run_fara(limit: int = 500) -> dict:
+    print("[pipeline] Fetching FARA active registrants…")
+    registrants = await fetch_active_registrants(limit=limit)
+    print(f"  -> {len(registrants)} registrants")
+
+    print("[pipeline] Fetching FARA foreign principals…")
+    principals = await fetch_foreign_principals(limit=limit * 2)
+    print(f"  -> {len(principals)} foreign principals")
+
+    return {"registrants": registrants, "foreign_principals": principals}
+
+
+async def run_irs990(lda_results: dict, fec_results: dict, limit_per_name: int = 2) -> list[dict]:
+    org_names = list({
+        str(filing.get("client_name") or "").strip()
+        for filing in lda_results.get("filings", [])
+        if filing.get("client_name")
+    } | {
+        str(c.get("name") or "").strip()
+        for c in fec_results.get("committees", [])
+        if c.get("name")
+    })
+    org_names = [n for n in org_names if len(n) >= 4]
+    print(f"[pipeline] Querying IRS 990 (ProPublica) for {len(org_names)} org names…")
+    records = await fetch_990_data(org_names, limit_per_name=limit_per_name)
+    print(f"  -> {len(records)} nonprofit records")
+    return records
+
+
+async def run_usaspending(lda_results: dict, limit_per_org: int = 10) -> list[dict]:
+    org_names = list({
+        str(filing.get("client_name") or "").strip()
+        for filing in lda_results.get("filings", [])
+        if filing.get("client_name")
+    })
+    org_names = [n for n in org_names if len(n) >= 4]
+    print(f"[pipeline] Querying USASpending for {len(org_names)} org names…")
+    records = await fetch_contracts(org_names, limit_per_org=limit_per_org)
+    print(f"  -> {len(records)} contract/grant records")
+    return records
+
+
 def save_cache(name: str, data: dict) -> Path:
     path = CACHE_DIR / f"{name}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
     with open(path, "w", encoding="utf-8") as f:
@@ -191,39 +236,84 @@ async def main():
     parser.add_argument("--congress-only", action="store_true")
     parser.add_argument("--fec-only", action="store_true")
     parser.add_argument("--lda-only", action="store_true")
+    parser.add_argument("--fara-only", action="store_true")
+    parser.add_argument("--irs990-only", action="store_true")
+    parser.add_argument("--usaspending-only", action="store_true")
+    parser.add_argument("--no-enrichment", action="store_true", help="Skip FARA, IRS 990, USASpending")
     parser.add_argument("--congress", type=int, default=CURRENT_CONGRESS, help="Congress session number")
     parser.add_argument("--fec-cycle", type=int, default=CURRENT_FEC_CYCLE, help="FEC election cycle year")
     parser.add_argument("--fec-committees", type=int, default=100, help="Number of PAC committees to pull")
     parser.add_argument("--votes-per-member", type=int, default=50, help="Recent votes to fetch per member")
+    parser.add_argument("--fara-limit", type=int, default=500, help="Max FARA registrants to fetch")
+    parser.add_argument("--usaspending-limit", type=int, default=10, help="USASpending contracts per org name")
     args = parser.parse_args()
 
-    run_all = not any([args.congress_only, args.fec_only, args.lda_only])
+    core_only_flags = [args.congress_only, args.fec_only, args.lda_only]
+    enrichment_only_flags = [args.fara_only, args.irs990_only, args.usaspending_only]
+    run_all_core = not any(core_only_flags + enrichment_only_flags)
+
     resolver = EntityResolver(similarity_threshold=0.85)
     results: dict = {}
 
-    if run_all or args.congress_only:
+    if run_all_core or args.congress_only:
         results["congress"] = await run_congress(
             resolver, congress=args.congress, votes_per_member=args.votes_per_member
         )
 
-    if run_all or args.fec_only:
+    if run_all_core or args.fec_only:
         results["fec"] = await run_fec(
             resolver, cycle=args.fec_cycle, num_committees=args.fec_committees
         )
 
-    if run_all or args.lda_only:
+    if run_all_core or args.lda_only:
         results["lda"] = await run_lda(resolver)
 
-    canonical = resolver.get_entities()
-    print(f"\n[pipeline] Resolved {len(canonical)} canonical entities across all sources.")
+    if results:
+        canonical = resolver.get_entities()
+        print(f"\n[pipeline] Resolved {len(canonical)} canonical entities across all sources.")
+        results["resolved_entities"] = canonical
+        results["_meta"] = {
+            "run_at": datetime.now(timezone.utc).isoformat(),
+            "congress": args.congress,
+            "fec_cycle": args.fec_cycle,
+        }
+        save_cache("pipeline_run", results)
 
-    results["resolved_entities"] = canonical
-    results["_meta"] = {
-        "run_at": datetime.now(timezone.utc).isoformat(),
-        "congress": args.congress,
-        "fec_cycle": args.fec_cycle,
-    }
-    save_cache("pipeline_run", results)
+    # ── Enrichment sources (can run standalone or after core) ─────────────────
+    lda_results = results.get("lda", {})
+    fec_results = results.get("fec", {})
+
+    # If enrichment-only flags set but no core data in memory, try loading from cache
+    if any(enrichment_only_flags) and not lda_results:
+        import glob
+        cache_files = sorted(glob.glob(str(CACHE_DIR / "pipeline_run_*.json")))
+        if cache_files:
+            with open(cache_files[-1], encoding="utf-8") as f:
+                cached = json.load(f)
+            lda_results = cached.get("lda", {})
+            fec_results = cached.get("fec", {})
+            print(f"[pipeline] Loaded lda/fec from cache: {Path(cache_files[-1]).name}")
+
+    run_enrichment = not args.no_enrichment
+
+    if run_enrichment and (run_all_core or args.fara_only):
+        fara = await run_fara(limit=args.fara_limit)
+        fara_path = CACHE_DIR / "fara_latest.json"
+        fara_path.write_text(json.dumps(fara, indent=2, default=str), encoding="utf-8")
+        print(f"[pipeline] Cached FARA -> {fara_path}")
+
+    if run_enrichment and lda_results and (run_all_core or args.irs990_only):
+        irs990 = await run_irs990(lda_results, fec_results)
+        irs990_path = CACHE_DIR / "irs990_latest.json"
+        irs990_path.write_text(json.dumps(irs990, indent=2, default=str), encoding="utf-8")
+        print(f"[pipeline] Cached IRS 990 -> {irs990_path}")
+
+    if run_enrichment and lda_results and (run_all_core or args.usaspending_only):
+        usaspending = await run_usaspending(lda_results, limit_per_org=args.usaspending_limit)
+        usaspending_path = CACHE_DIR / "usaspending_latest.json"
+        usaspending_path.write_text(json.dumps(usaspending, indent=2, default=str), encoding="utf-8")
+        print(f"[pipeline] Cached USASpending -> {usaspending_path}")
+
     print("[pipeline] Done.")
 
 

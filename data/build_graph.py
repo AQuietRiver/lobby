@@ -679,11 +679,52 @@ async def fetch_pac_to_candidate_donations(committees: list[dict], representativ
     return candidate_nodes, edges
 
 
+def build_foreign_principal_node(fp: dict) -> dict:
+    label = fp.get("name") or fp["id"]
+    return {
+        "id": fp["id"],
+        "type": "foreign_principal",
+        "label": label,
+        "name": label,
+        "country": fp.get("country", ""),
+        "entity_type": fp.get("entity_type", ""),
+        "registration_number": fp.get("registration_number", ""),
+        "registration_date": fp.get("registration_date", ""),
+        "disclosure_score": 0.1,
+        "dark_money": True,
+    }
+
+
+def build_contract_node(contract: dict) -> dict:
+    label = f"{contract.get('agency', 'Agency')} contract — {contract.get('recipient_name', '')}"
+    return {
+        "id": contract["id"],
+        "type": "contract",
+        "label": label[:120],
+        "name": label[:120],
+        "award_id": contract.get("award_id", ""),
+        "recipient_name": contract.get("recipient_name", ""),
+        "amount": contract.get("amount", 0),
+        "agency": contract.get("agency", ""),
+        "sub_agency": contract.get("sub_agency", ""),
+        "award_type": contract.get("award_type", ""),
+        "award_category": contract.get("award_category", "contract"),
+        "start_date": contract.get("start_date"),
+        "end_date": contract.get("end_date"),
+        "description": contract.get("description", ""),
+        "naics_code": contract.get("naics_code", ""),
+        "naics_description": contract.get("naics_description", ""),
+    }
+
+
 async def build() -> None:
     pipeline_cache = latest_json(["pipeline_run_*.json", "pipeline_*.json"]) or {}
     unitedstates_cache = latest_json("unitedstates_legislators_latest.json") or {}
     disclosures_cache = latest_json("house_disclosures_latest.json") or []
     reports_cache = latest_json("govinfo_reports_latest.json") or []
+    fara_cache = latest_json("fara_latest.json") or {}
+    irs990_cache = latest_json("irs990_latest.json") or []
+    usaspending_cache = latest_json("usaspending_latest.json") or []
     opensecrets_filings = load_opensecrets_data()
     fec_candidates, fec_committees_current, committee_to_candidate = load_current_fec_reference_data()
 
@@ -1573,6 +1614,145 @@ async def build() -> None:
             node["summary"] = ". ".join(part for part in summary_parts if part)
         if not node.get("bill_url"):
             node["bill_url"] = build_bill_url(node.get("name"), node.get("congress_session"))
+
+    # ── FARA: foreign principals and their US lobbyist agents ─────────────────
+    fara_registrant_by_reg_number: dict[str, str] = {}  # reg_number -> node_id
+    fara_count = 0
+    for reg in (fara_cache.get("registrants") or []):
+        reg_name = str(reg.get("registrant_name") or "").strip()
+        reg_num = str(reg.get("registration_number") or "").strip()
+        if not reg_name or not reg_num:
+            continue
+        # Try to match to an existing lobbyist node by normalized name
+        matched_id = lobbyist_id_by_name.get(reg_name.lower())
+        if not matched_id:
+            # Create a new lobbyist node for this FARA registrant
+            matched_id = f"fara_lobbyist_{slugify(reg_name)}"
+            if matched_id not in nodes:
+                nodes[matched_id] = {
+                    "id": matched_id,
+                    "type": "lobbyist",
+                    "label": reg_name,
+                    "name": reg_name,
+                    "firm": reg_name,
+                    "fara_registration": reg_num,
+                    "registration_date": reg.get("registration_date", ""),
+                    "active": True,
+                    "source_dataset": "fara",
+                }
+            lobbyist_id_by_name[reg_name.lower()] = matched_id
+        else:
+            nodes[matched_id]["fara_registration"] = reg_num
+        fara_registrant_by_reg_number[reg_num] = matched_id
+
+    for fp in (fara_cache.get("foreign_principals") or []):
+        fp_name = str(fp.get("name") or "").strip()
+        reg_num = str(fp.get("registration_number") or "").strip()
+        if not fp_name:
+            continue
+        fp_node = build_foreign_principal_node(fp)
+        nodes[fp_node["id"]] = fp_node
+        # REPRESENTS edge: lobbyist → foreign principal
+        lobbyist_id = fara_registrant_by_reg_number.get(reg_num)
+        if lobbyist_id:
+            edges.append({
+                "id": f"fara_represents_{slugify(f'{lobbyist_id}_{fp_node[\"id\"]}')}",
+                "source": lobbyist_id,
+                "target": fp_node["id"],
+                "type": "REPRESENTS",
+                "registration_date": fp.get("registration_date", ""),
+                "country": fp.get("country", ""),
+                "source_dataset": "fara",
+                "source_record_id": reg_num,
+                "traceable": True,
+            })
+            fara_count += 1
+    print(f"[build_graph] FARA edges: {fara_count} (REPRESENTS)")
+
+    # ── IRS 990: enrich existing org nodes; flag dark money ───────────────────
+    irs990_enriched = 0
+    for record in (irs990_cache if isinstance(irs990_cache, list) else []):
+        ein = str(record.get("ein") or "").strip()
+        np_name = str(record.get("name") or "").strip()
+        if not np_name:
+            continue
+        # Try to match to an existing org node by name
+        existing_id = org_id_by_name.get(np_name.lower())
+        if existing_id and existing_id in nodes:
+            node = nodes[existing_id]
+            node["ein"] = ein
+            node["ntee_code"] = record.get("ntee_code", "")
+            node["subsection_code"] = record.get("subsection_code", "")
+            node["total_revenue"] = record.get("total_revenue")
+            node["total_assets"] = record.get("total_assets")
+            if record.get("is_dark_money"):
+                node["dark_money"] = True
+                node["disclosure_score"] = min(
+                    node.get("disclosure_score") or 1.0,
+                    record.get("disclosure_score", 0.15),
+                )
+            node["source_990"] = True
+            irs990_enriched += 1
+        else:
+            # Create a new nonprofit node
+            node_id = record.get("id") or f"nonprofit_{slugify(np_name)}"
+            is_dark = record.get("is_dark_money", False)
+            nodes[node_id] = {
+                "id": node_id,
+                "type": "shell_corp" if is_dark else "organization",
+                "label": np_name,
+                "name": np_name,
+                "ein": ein,
+                "ntee_code": record.get("ntee_code", ""),
+                "subsection_code": record.get("subsection_code", ""),
+                "total_revenue": record.get("total_revenue"),
+                "total_assets": record.get("total_assets"),
+                "is_dark_money": is_dark,
+                "dark_money": is_dark,
+                "disclosure_score": record.get("disclosure_score", 0.45),
+                "source_990": True,
+                "source_dataset": "irs_990_propublica",
+            }
+            org_id_by_name[np_name.lower()] = node_id
+            irs990_enriched += 1
+    print(f"[build_graph] IRS 990 records applied: {irs990_enriched}")
+
+    # ── USASpending: contract nodes + WON_CONTRACT edges ─────────────────────
+    contract_count = 0
+    for contract in (usaspending_cache if isinstance(usaspending_cache, list) else []):
+        query_name = str(contract.get("recipient_query_name") or "").strip()
+        if not query_name:
+            continue
+        org_id = org_id_by_name.get(query_name.lower())
+        if not org_id:
+            # Try normalized match
+            norm = normalize_entity_name(query_name)
+            org_id = next(
+                (nid for nid, n in nodes.items()
+                 if n.get("type") in {"organization", "shell_corp", "lobbyist"}
+                 and normalize_entity_name(n.get("name")) == norm),
+                None,
+            )
+        if not org_id:
+            continue
+        contract_node = build_contract_node(contract)
+        nodes[contract_node["id"]] = contract_node
+        edges.append({
+            "id": f"won_contract_{slugify(f'{org_id}_{contract[\"id\"]}')}",
+            "source": org_id,
+            "target": contract_node["id"],
+            "type": "WON_CONTRACT",
+            "amount": contract.get("amount", 0),
+            "date": contract.get("start_date"),
+            "agency": contract.get("agency", ""),
+            "naics_code": contract.get("naics_code", ""),
+            "source_dataset": "usaspending",
+            "source_record_id": contract.get("award_id", ""),
+            "traceable": True,
+        })
+        contract_count += 1
+    print(f"[build_graph] USASpending WON_CONTRACT edges: {contract_count}")
+    # ─────────────────────────────────────────────────────────────────────────
 
     filtered_edges = [edge for edge in edges if edge.get("source") in nodes and edge.get("target") in nodes]
 

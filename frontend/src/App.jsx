@@ -75,13 +75,15 @@ const MAX_WEB_NODES = 70
 const NODE_CAP = 60
 
 const CONTEXT_EDGE_TYPES = {
-  representative: new Set(['DONATED_TO', 'VOTED_FOR', 'VOTED_AGAINST', 'ABSTAINED', 'LOBBIED_FOR', 'PAID_TO_LOBBY']),
-  organization:   new Set(['DONATED_TO', 'PAID_TO_LOBBY', 'OWNS', 'AFFILIATED_WITH', 'INFLUENCES_BILL']),
-  shell_corp:     new Set(['DONATED_TO', 'OWNS', 'AFFILIATED_WITH', 'FILED_BY']),
-  pac:            new Set(['DONATED_TO', 'INFLUENCES_BILL', 'BACKS_BILL']),
-  bill:           new Set(['VOTED_FOR', 'VOTED_AGAINST', 'ABSTAINED', 'INFLUENCES_BILL', 'BACKS_BILL', 'LOBBIED_FOR']),
-  lobbyist:       new Set(['LOBBIED_FOR', 'PAID_TO_LOBBY', 'INFLUENCES_BILL']),
-  donor:          new Set(['DONATED_TO', 'INFLUENCES_BILL']),
+  representative:    new Set(['DONATED_TO', 'VOTED_FOR', 'VOTED_AGAINST', 'ABSTAINED', 'LOBBIED_FOR', 'PAID_TO_LOBBY']),
+  organization:      new Set(['DONATED_TO', 'PAID_TO_LOBBY', 'OWNS', 'AFFILIATED_WITH', 'INFLUENCES_BILL', 'WON_CONTRACT']),
+  shell_corp:        new Set(['DONATED_TO', 'OWNS', 'AFFILIATED_WITH', 'FILED_BY', 'WON_CONTRACT']),
+  pac:               new Set(['DONATED_TO', 'INFLUENCES_BILL', 'BACKS_BILL']),
+  bill:              new Set(['VOTED_FOR', 'VOTED_AGAINST', 'ABSTAINED', 'INFLUENCES_BILL', 'BACKS_BILL', 'LOBBIED_FOR']),
+  lobbyist:          new Set(['LOBBIED_FOR', 'PAID_TO_LOBBY', 'INFLUENCES_BILL', 'REPRESENTS']),
+  donor:             new Set(['DONATED_TO', 'INFLUENCES_BILL']),
+  foreign_principal: new Set(['REPRESENTS']),
+  contract:          new Set(['WON_CONTRACT']),
 }
 
 function buildNodeNeighborhood(allNodes, allEdges, nodeId) {

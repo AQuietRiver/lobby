@@ -56,4 +56,11 @@ def _build_description(node: dict) -> str:
         return node.get("title", "") or "Congressional report"
     if node_type == "disclosure":
         return f"{node.get('filing_year', '')} financial disclosure".strip()
+    if node_type == "foreign_principal":
+        country = node.get("country", "unknown country")
+        return f"Foreign principal — {country}"
+    if node_type == "contract":
+        agency = node.get("agency", "federal agency")
+        amount = node.get("amount", 0)
+        return f"Contract from {agency} — ${amount:,.0f}"
     return node_type or "entity"
