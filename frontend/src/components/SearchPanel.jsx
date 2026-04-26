@@ -1,6 +1,15 @@
-import { NODE_COLORS } from './NetworkGraph.jsx'
-
-const TYPE_DOT_COLORS = NODE_COLORS
+const TYPE_DOT_COLORS = {
+  lobbyist: '#ef4444',
+  representative: '#3b82f6',
+  organization: '#eab308',
+  pac: '#f97316',
+  shell_corp: '#6b7280',
+  bill: '#22c55e',
+  report: '#8b5cf6',
+  disclosure: '#14b8a6',
+  foreign_principal: '#f43f5e',
+  contract: '#38bdf8',
+}
 
 /**
  * Search bar rendered inside the header.

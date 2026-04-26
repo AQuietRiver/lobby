@@ -1,14 +1,19 @@
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request
+from slowapi import Limiter
+from slowapi.util import get_remote_address
 
 from models.schemas import SearchResult
 from services.graph_service import get_graph
 
 router = APIRouter(prefix="/search", tags=["search"])
+limiter = Limiter(key_func=get_remote_address)
 
 
 @router.get("/", response_model=list[SearchResult])
+@limiter.limit("60/minute")
 async def search_entities(
-    q: str = Query(..., min_length=2, description="Search term"),
+    request: Request,
+    q: str = Query(..., min_length=2, max_length=100, description="Search term"),
     entity_types: list[str] | None = Query(default=None),
 ):
     """Simple in-memory search over the active graph cache."""
@@ -21,7 +26,21 @@ async def search_entities(
             continue
 
         name = node.get("name") or node.get("label") or node_id
-        if query not in name.lower():
+        searchable = " ".join(str(value or "") for value in [
+            name,
+            node_id,
+            node.get("award_id"),
+            node.get("recipient_name"),
+            node.get("agency"),
+            node.get("funding_agency"),
+            node.get("sub_agency"),
+            node.get("naics_code"),
+            node.get("naics_description"),
+            node.get("psc_code"),
+            node.get("psc_description"),
+            node.get("country"),
+        ]).lower()
+        if query not in searchable:
             continue
 
         results.append(SearchResult(
@@ -62,5 +81,6 @@ def _build_description(node: dict) -> str:
     if node_type == "contract":
         agency = node.get("agency", "federal agency")
         amount = node.get("amount", 0)
-        return f"Contract from {agency} — ${amount:,.0f}"
+        category = node.get("award_category") or "award"
+        return f"{category.title()} from {agency} - ${amount:,.0f}"
     return node_type or "entity"

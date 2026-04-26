@@ -1,21 +1,29 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import axios from 'axios'
-import FilterScreen, { matchesIndustry } from './components/FilterScreen.jsx'
-import FlowOverview from './components/FlowOverview.jsx'
-import Globe3D from './components/Globe3D.jsx'
-import NetworkGraph from './components/NetworkGraph.jsx'
-import RepDetail from './components/RepDetail.jsx'
+import FilterScreen, { matchesIndustry, CATEGORIES, INDUSTRIES } from './components/FilterScreen.jsx'
 import SearchPanel from './components/SearchPanel.jsx'
 import TraceBar from './components/TraceBar.jsx'
 import { useSearch } from './hooks/useGraphData.js'
 
 const API_BASE = '/api'
+const FlowOverview = lazy(() => import('./components/FlowOverview.jsx'))
+const Globe3D = lazy(() => import('./components/Globe3D.jsx'))
+const NetworkGraph = lazy(() => import('./components/NetworkGraph.jsx'))
+const RepDetail = lazy(() => import('./components/RepDetail.jsx'))
 
 function buildCategoryGraph(allNodes, allEdges, categories = [], industries = []) {
   const filterFns = categories.map((category) => category.filter)
   const nodeMap = new Map(allNodes.map((node) => [node.id, node]))
   const hasEntityFilter = filterFns.length > 0
   const hasIndustryFilter = industries.length > 0
+  const nodeIndustryMatches = new Map()
+  allNodes.forEach((node) => {
+    nodeIndustryMatches.set(
+      node.id,
+      !hasIndustryFilter || industries.some((industry) => matchesIndustry(node, industry)),
+    )
+  })
+
   const edgeMatchesIndustry = (edge) => {
     if (!hasIndustryFilter) return true
     const source = nodeMap.get(edge.source)
@@ -28,8 +36,8 @@ function buildCategoryGraph(allNodes, allEdges, categories = [], industries = []
       edge.source_dataset,
     ].filter(Boolean).join(' ').toLowerCase()
     return industries.some((industry) => {
-      if (source && matchesIndustry(source, industry)) return true
-      if (target && matchesIndustry(target, industry)) return true
+      if (source && nodeIndustryMatches.get(source.id)) return true
+      if (target && nodeIndustryMatches.get(target.id)) return true
       return industry.terms.some((term) => edgeText.includes(term))
     })
   }
@@ -38,7 +46,7 @@ function buildCategoryGraph(allNodes, allEdges, categories = [], industries = []
     allNodes
       .filter((node) => {
         const categoryMatch = !hasEntityFilter || filterFns.some((fn) => fn(node))
-        const industryMatch = !hasIndustryFilter || industries.some((industry) => matchesIndustry(node, industry))
+        const industryMatch = nodeIndustryMatches.get(node.id)
         return categoryMatch && industryMatch
       })
       .map((node) => node.id)
@@ -176,26 +184,85 @@ export default function App() {
   const [mousePos, setMousePos] = useState({ x: 0, y: 0 })
   const [overviewMode, setOverviewMode] = useState('flow')
   const [overviewSearchText, setOverviewSearchText] = useState('')
+  const deferredOverviewSearchText = useDeferredValue(overviewSearchText)
   const [traceMode, setTraceMode] = useState(false)
   const [traceSourceNode, setTraceSourceNode] = useState(null)
   const [tracePath, setTracePath] = useState([])
   const [traceTrails, setTraceTrails] = useState(null)
   const [traceLoading, setTraceLoading] = useState(false)
+  const [graphUpdatedAt, setGraphUpdatedAt] = useState(null)
   const loadedRef = useRef(false)
+  const restoredRef = useRef(false)
+
+  // Fetch graph freshness from /health once on mount
+  useEffect(() => {
+    axios.get(`${API_BASE}/../health`).then((res) => {
+      const ts = res.data?.graph?.updated_at
+      if (ts) setGraphUpdatedAt(new Date(ts))
+    }).catch(() => {})
+  }, [])
+
+  // Restore phase/node/scope from URL once graph data is ready
+  useEffect(() => {
+    if (dataLoading || restoredRef.current || !allNodes.length) return
+    restoredRef.current = true
+    const params = new URLSearchParams(window.location.search)
+    const p = params.get('p')
+    if (p === 'focus') {
+      const node = allNodes.find((n) => n.id === params.get('n'))
+      if (node) { setPhase('focus'); setFocusNode(node); setDetailNode(node) }
+    } else if (p === 'globe') {
+      const catIds = (params.get('c') || '').split(',').filter(Boolean)
+      const indIds = (params.get('i') || '').split(',').filter(Boolean)
+      const categories = CATEGORIES.filter((c) => catIds.includes(c.id))
+      const industries = INDUSTRIES.filter((i) => indIds.includes(i.id))
+      if (categories.length) { setActiveScope({ categories, industries }); setPhase('globe') }
+    }
+  }, [dataLoading, allNodes])
+
+  // Keep URL in sync with current phase/node/scope
+  useEffect(() => {
+    if (dataLoading) return
+    const params = new URLSearchParams()
+    if (phase === 'focus' && focusNode) {
+      params.set('p', 'focus')
+      params.set('n', focusNode.id)
+    } else if (phase === 'globe') {
+      params.set('p', 'globe')
+      const catIds = activeScope.categories.map((c) => c.id).filter((id) => !id.startsWith('_'))
+      const indIds = activeScope.industries.map((i) => i.id)
+      if (catIds.length) params.set('c', catIds.join(','))
+      if (indIds.length) params.set('i', indIds.join(','))
+    }
+    const qs = params.toString()
+    history.replaceState(null, '', qs ? `${window.location.pathname}?${qs}` : window.location.pathname)
+  }, [phase, focusNode, activeScope, dataLoading])
 
   useEffect(() => {
     if (loadedRef.current) return
     loadedRef.current = true
 
     const PAGE_SIZE = 5000
+    const MAX_OFFSET = 50000
+    const CONCURRENT_PAGES = 4
 
     async function loadGraph() {
       try {
         const pages = []
-        for (let offset = 0; offset < 50000; offset += PAGE_SIZE) {
-          const page = await axios.get(`${API_BASE}/graph/full`, { params: { limit: PAGE_SIZE, offset } })
-          pages.push(page)
-          if ((page.data?.nodes || []).length < PAGE_SIZE) break
+        for (let offset = 0; offset < MAX_OFFSET;) {
+          const offsets = []
+          for (let i = 0; i < CONCURRENT_PAGES && offset < MAX_OFFSET; i += 1) {
+            offsets.push(offset)
+            offset += PAGE_SIZE
+          }
+
+          const batch = await Promise.all(
+            offsets.map((pageOffset) => axios.get(`${API_BASE}/graph/full`, {
+              params: { limit: PAGE_SIZE, offset: pageOffset },
+            })),
+          )
+          pages.push(...batch)
+          if (batch.some((page) => (page.data?.nodes || []).length < PAGE_SIZE)) break
         }
 
         const mergedNodes = []
@@ -218,7 +285,10 @@ export default function App() {
             const edgeKey = edge.id || `${edge.source}-${edge.type}-${edge.target}`
             if (seenEdgeIds.has(edgeKey)) return
             seenEdgeIds.add(edgeKey)
-            mergedEdges.push(edge)
+            mergedEdges.push({
+              ...edge,
+              ...(edge.data || {}),
+            })
           })
         })
 
@@ -260,7 +330,7 @@ export default function App() {
     if (phase !== 'globe') {
       return { overviewNodes: rawNodes, overviewEdges: rawEdges, totalOverviewCount: rawNodes.length }
     }
-    const text = overviewSearchText.toLowerCase().trim()
+    const text = deferredOverviewSearchText.toLowerCase().trim()
     const textFiltered = text
       ? rawNodes.filter((n) => (n.label || n.name || '').toLowerCase().includes(text))
       : rawNodes
@@ -269,7 +339,7 @@ export default function App() {
     const rankedIds = new Set(ranked.map((n) => n.id))
     const edges = rawEdges.filter((e) => rankedIds.has(e.source) && rankedIds.has(e.target))
     return { overviewNodes: ranked, overviewEdges: edges, totalOverviewCount: total }
-  }, [rawOverviewGraph, overviewSearchText, phase])
+  }, [rawOverviewGraph, deferredOverviewSearchText, phase])
 
   const contextFilteredEdges = useMemo(() => {
     const allowed = selectedOverviewNode ? CONTEXT_EDGE_TYPES[selectedOverviewNode.type] : null
@@ -418,6 +488,8 @@ export default function App() {
 
           <div className="logo">LobbyTrace <span>Political Influence Tracker</span></div>
 
+          <CopyLinkButton />
+
           <nav className="globe-breadcrumb">
             <button className="crumb-btn" onClick={handleBackToFilter}>Filter</button>
             {phase === 'focus' && activeScope.categories.length > 0 && (
@@ -463,7 +535,7 @@ export default function App() {
               <input
                 className="overview-refine-input"
                 type="search"
-                placeholder="Refine by name…"
+                placeholder="Refine by name..."
                 value={overviewSearchText}
                 onChange={(e) => setOverviewSearchText(e.target.value)}
                 aria-label="Filter overview by name"
@@ -474,11 +546,16 @@ export default function App() {
           <div className="header-meta">
             {overviewNodes.length > 0 && phase === 'globe'
               ? totalOverviewCount > NODE_CAP
-                ? `Top ${overviewNodes.length} of ${totalOverviewCount} · ${contextFilteredEdges.length} edges`
-                : `${overviewNodes.length} nodes · ${contextFilteredEdges.length} edges`
+                ? `Top ${overviewNodes.length} of ${totalOverviewCount} - ${contextFilteredEdges.length} edges`
+                : `${overviewNodes.length} nodes - ${contextFilteredEdges.length} edges`
               : overviewNodes.length > 0
-                ? `${overviewNodes.length} nodes · ${contextFilteredEdges.length} edges`
+                ? `${overviewNodes.length} nodes - ${contextFilteredEdges.length} edges`
                 : ''}
+            {graphUpdatedAt && (
+              <span className="freshness-badge" title={`Graph rebuilt ${graphUpdatedAt.toLocaleString()}`}>
+                Data as of {graphUpdatedAt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+              </span>
+            )}
           </div>
         </header>
       )}
@@ -492,6 +569,7 @@ export default function App() {
             onExplore={handleExplore}
             onJumpToNode={handleJumpToNode}
             onSpotlightBills={handleSpotlightBills}
+            graphUpdatedAt={graphUpdatedAt}
           />
           {dataError && <div className="app-load-error">{dataError}</div>}
         </div>
@@ -500,24 +578,26 @@ export default function App() {
       {phase === 'globe' && (
         <div className={`phase-wrap${exiting ? ' phase-exit' : ''}`}>
           <div className="globe-view" onMouseMove={handleOverviewMouseMove}>
-            {overviewNodes.length > 0 ? (
-              overviewMode === 'flow'
-                ? (
-                  <FlowOverview
-                    nodes={overviewNodes}
-                    edges={contextFilteredEdges}
-                    selectedNodeId={selectedOverviewNode?.id || null}
-                    selectedEdgeId={selectedOverviewEdge?.id || null}
-                    traceDepth={traceMode ? 3 : 1}
-                    onNodeClick={handleOverviewNodeClick}
-                    onEdgeClick={handleOverviewEdgeClick}
-                    onNodeHover={setHoveredNode}
-                  />
-                )
-                : <Globe3D nodes={overviewNodes} edges={contextFilteredEdges} onNodeClick={handleNodeClick} onNodeHover={setHoveredNode} />
-            ) : (
-              <div className="globe-loading"><div className="globe-spinner" /><span>Building overview...</span></div>
-            )}
+            <Suspense fallback={<GraphLoading label="Loading overview..." />}>
+              {overviewNodes.length > 0 ? (
+                overviewMode === 'flow'
+                  ? (
+                    <FlowOverview
+                      nodes={overviewNodes}
+                      edges={contextFilteredEdges}
+                      selectedNodeId={selectedOverviewNode?.id || null}
+                      selectedEdgeId={selectedOverviewEdge?.id || null}
+                      traceDepth={traceMode ? 3 : 1}
+                      onNodeClick={handleOverviewNodeClick}
+                      onEdgeClick={handleOverviewEdgeClick}
+                      onNodeHover={setHoveredNode}
+                    />
+                  )
+                  : <Globe3D nodes={overviewNodes} edges={contextFilteredEdges} onNodeClick={handleNodeClick} onNodeHover={setHoveredNode} />
+              ) : (
+                <GraphLoading label="Building overview..." />
+              )}
+            </Suspense>
 
             <div className="globe-hint">
               {overviewMode === 'flow'
@@ -566,40 +646,63 @@ export default function App() {
                 onClear={() => { setTraceTrails(null); setTracePath([]) }}
               />
             )}
-            {overviewNodes.length > 0 ? (
-              <NetworkGraph
-                nodes={overviewNodes}
-                edges={overviewEdges}
-                filters={{}}
-                selectedNode={focusNode?.id || null}
-                centerNodeId={focusNode?.id || null}
-                onNodeClick={handleNodeClick}
-                onNodeHover={() => {}}
-                highlightPath={tracePath}
-              />
-            ) : (
-              <div className="globe-loading"><div className="globe-spinner" /><span>Building web...</span></div>
-            )}
+            <Suspense fallback={<GraphLoading label="Loading web..." />}>
+              {overviewNodes.length > 0 ? (
+                <NetworkGraph
+                  nodes={overviewNodes}
+                  edges={overviewEdges}
+                  filters={{}}
+                  selectedNode={focusNode?.id || null}
+                  centerNodeId={focusNode?.id || null}
+                  onNodeClick={handleNodeClick}
+                  onNodeHover={() => {}}
+                  highlightPath={tracePath}
+                />
+              ) : (
+                <GraphLoading label="Building web..." />
+              )}
+            </Suspense>
             <div className="globe-hint">
               {traceSourceNode
-                ? `Tracing from ${traceSourceNode.label || traceSourceNode.name} — click any node to trace the path`
-                : `Showing ${Math.max(0, overviewNodes.length - 1)} connections · Click any node to explore its web`}
+                ? `Tracing from ${traceSourceNode.label || traceSourceNode.name} - click any node to trace the path`
+                : `Showing ${Math.max(0, overviewNodes.length - 1)} connections - Click any node to explore its web`}
             </div>
           </div>
 
           <div className={`rep-detail-panel${detailNode ? ' is-open' : ''}`}>
-            <RepDetail
-              node={detailNode}
-              nodes={allNodes}
-              edges={allEdges}
-              onClose={() => setDetailNode(null)}
-              onNavigateTo={handleNavigateTo}
-              onStartTrace={handleStartTrace}
-            />
+            <Suspense fallback={null}>
+              <RepDetail
+                node={detailNode}
+                nodes={allNodes}
+                edges={allEdges}
+                onClose={() => setDetailNode(null)}
+                onNavigateTo={handleNavigateTo}
+                onStartTrace={handleStartTrace}
+              />
+            </Suspense>
           </div>
         </div>
       )}
     </div>
+  )
+}
+
+function GraphLoading({ label }) {
+  return <div className="globe-loading"><div className="globe-spinner" /><span>{label}</span></div>
+}
+
+function CopyLinkButton() {
+  const [copied, setCopied] = useState(false)
+  const handleCopy = () => {
+    navigator.clipboard.writeText(window.location.href).then(() => {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    })
+  }
+  return (
+    <button className="copy-link-btn" onClick={handleCopy} title="Copy link to this view">
+      {copied ? '✓ Copied' : '⎘ Share'}
+    </button>
   )
 }
 

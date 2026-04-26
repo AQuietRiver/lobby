@@ -13,6 +13,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
 
+from logger import log
 from services import graph_service
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -66,7 +67,7 @@ async def _run_pipeline_and_rebuild(
         output = stdout.decode(errors="replace")
         if proc.returncode != 0:
             raise RuntimeError(f"pipeline.py failed (exit {proc.returncode}):\n{output[-2000:]}")
-        print("[admin/refresh] pipeline.py done")
+        log.info("pipeline.py completed")
 
         # Step 2: build_graph.py
         build_cmd = [_python(), str(DATA_DIR / "build_graph.py")]
@@ -81,7 +82,7 @@ async def _run_pipeline_and_rebuild(
         output2 = stdout2.decode(errors="replace")
         if proc2.returncode != 0:
             raise RuntimeError(f"build_graph.py failed (exit {proc2.returncode}):\n{output2[-2000:]}")
-        print("[admin/refresh] build_graph.py done")
+        log.info("build_graph.py completed")
 
         # Step 3: hot-reload graph from updated graph_data.json
         if GRAPH_DATA_PATH.exists():
@@ -93,7 +94,7 @@ async def _run_pipeline_and_rebuild(
                 "nodes": g.number_of_nodes(),
                 "edges": g.number_of_edges(),
             }
-            print(f"[admin/refresh] Graph hot-reloaded: {stats}")
+            log.info("Graph hot-reloaded: %s", stats)
         else:
             stats = {}
 
@@ -108,7 +109,7 @@ async def _run_pipeline_and_rebuild(
     except Exception as exc:
         _refresh_state["last_error"] = str(exc)
         _refresh_state["last_run_status"] = "error"
-        print(f"[admin/refresh] ERROR: {exc}")
+        log.error("Refresh failed: %s", exc)
     finally:
         _refresh_state["running"] = False
 

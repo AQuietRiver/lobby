@@ -154,6 +154,10 @@ function buildEvents(connections, node) {
       details: [
         contract.award_id ? `Award: ${contract.award_id}` : null,
         contract.sub_agency || null,
+        contract.funding_agency ? `Funding: ${contract.funding_agency}` : null,
+        contract.place_of_performance ? `Performance: ${contract.place_of_performance}` : null,
+        contract.naics_code ? `NAICS ${contract.naics_code}` : null,
+        contract.psc_code ? `PSC ${contract.psc_code}` : null,
         contract.end_date ? `Ends: ${contract.end_date}` : null,
       ].filter(Boolean),
     })

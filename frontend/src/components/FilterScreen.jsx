@@ -69,9 +69,10 @@ const CATEGORIES = [
   {
     id: 'contracts',
     label: 'Federal Contracts',
-    sub: 'USASpending.gov awards',
+    sub: 'Shown from org search/detail',
     color: '#38bdf8',
-    icon: '⬛',
+    icon: '$',
+    deferred: true,
     filter: n => n.type === 'contract',
   },
   {
@@ -90,7 +91,7 @@ const INDUSTRIES = [
   { id: 'energy', label: 'Energy', terms: ['energy', 'oil', 'gas', 'nuclear', 'renewable', 'electric', 'climate', 'natural resources'] },
   { id: 'finance', label: 'Finance', terms: ['finance', 'banking', 'securities', 'insurance', 'tax', 'investment', 'crypto'] },
   { id: 'health', label: 'Health Care', terms: ['health', 'pharma', 'drug', 'medical', 'hospital', 'medicare', 'medicaid'] },
-  { id: 'technology', label: 'Technology', terms: ['technology', 'telecommunications', 'internet', 'privacy', 'ai', 'cyber', 'broadband'] },
+  { id: 'technology', label: 'Technology', terms: ['technology', 'telecommunications', 'internet', 'privacy', 'cyber', 'broadband'] },
   { id: 'transportation', label: 'Transportation', terms: ['transportation', 'infrastructure', 'aviation', 'rail', 'shipping', 'highway'] },
   { id: 'agriculture', label: 'Agriculture', terms: ['agriculture', 'food', 'farm', 'rural', 'livestock', 'crop'] },
 ]
@@ -118,7 +119,7 @@ function matchesIndustry(node, industry) {
   return industry.terms.some((term) => text.includes(term))
 }
 
-export default function FilterScreen({ nodes, edges, loading, onExplore, onJumpToNode, onSpotlightBills }) {
+export default function FilterScreen({ nodes, edges, loading, onExplore, onJumpToNode, onSpotlightBills, graphUpdatedAt }) {
   const [selected, setSelected] = useState(new Set())
   const [selectedIndustries, setSelectedIndustries] = useState(new Set())
 
@@ -211,7 +212,7 @@ export default function FilterScreen({ nodes, edges, loading, onExplore, onJumpT
               <small>{selectedCats.length ? `${selectedCats.length} selected` : 'Choose at least one'}</small>
             </div>
             <div className="filter-center-grid">
-              {CATEGORIES.map(cat => {
+              {CATEGORIES.filter(cat => !cat.deferred).map(cat => {
                 const isSelected = selected.has(cat.id)
                 const count = counts[cat.id] ?? 0
                 return (
@@ -296,6 +297,11 @@ export default function FilterScreen({ nodes, edges, loading, onExplore, onJumpT
             <strong>{loading ? '...' : scopedCount.toLocaleString()}</strong>
             <span>matching selected industries</span>
           </div>
+          {graphUpdatedAt && (
+            <div className="filter-freshness">
+              Data as of {graphUpdatedAt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+            </div>
+          )}
         </div>
 
         {selected.size === 0 && (

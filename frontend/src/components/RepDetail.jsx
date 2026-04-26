@@ -12,6 +12,7 @@ const TYPE_LABEL = {
   report:         'Report',
   disclosure:     'Disclosure',
   donor:          'Donor',
+  contract:       'Federal Award',
 }
 const TYPE_COLOR = {
   representative: '#60a5fa',
@@ -23,6 +24,7 @@ const TYPE_COLOR = {
   report:         '#a78bfa',
   disclosure:     '#2dd4bf',
   donor:          '#f7d78a',
+  contract:       '#38bdf8',
 }
 
 function fmt(n) {
@@ -203,6 +205,7 @@ export default function RepDetail({ node, nodes, edges, onClose, onNavigateTo, o
   const isBill = node.type === 'bill'
   const isPac = node.type === 'pac'
   const isLobbyist = node.type === 'lobbyist'
+  const isContract = node.type === 'contract'
   const isOrgLike = node.type === 'organization' || node.type === 'shell_corp' || node.type === 'donor'
   const partyColor = PARTY_COLOR[party] || PARTY_COLOR.default
   const typeColor = TYPE_COLOR[node.type] || '#888'
@@ -214,6 +217,7 @@ export default function RepDetail({ node, nodes, edges, onClose, onNavigateTo, o
   const billSummary = buildBillSummary(node)
   const billUrl = node.bill_url || node.data?.bill_url
   const reportUrl = node.report_url || node.details_url || node.data?.report_url || node.data?.details_url
+  const awardUrl = node.award_url || node.data?.award_url
 
   const totalDonations = connections.donors.reduce((s, d) => s + (d.edge.amount || d.edge.data?.amount || 0), 0)
   const totalOutgoing = connections.recipients.reduce((s, d) => s + (d.edge.amount || d.edge.data?.amount || 0), 0)
@@ -270,6 +274,11 @@ export default function RepDetail({ node, nodes, edges, onClose, onNavigateTo, o
       {isOrgLike && (node.industry || node.employer) && (
         <div className="rep-detail-meta">{node.industry || node.employer}</div>
       )}
+      {isContract && (
+        <div className="rep-detail-meta">
+          {[node.agency, node.award_category, node.start_date].filter(Boolean).join(' - ')}
+        </div>
+      )}
       {(parentOrg || industryCode || openSecretsYears.length) && (
         <div className="rep-detail-meta">
           {[parentOrg ? `Parent: ${parentOrg}` : '', industryCode ? `Industry ${industryCode}` : '', openSecretsYears.length ? `OpenSecrets ${openSecretsYears.join(', ')}` : '']
@@ -296,6 +305,13 @@ export default function RepDetail({ node, nodes, edges, onClose, onNavigateTo, o
         )}
         {isBill && (
           <StatPill label="Votes cast" value={fmt(connections.votes.length)} />
+        )}
+        {isContract && (
+          <>
+            {node.amount > 0 && <StatPill label="Award" value={fmtMoney(node.amount)} />}
+            {node.total_outlays > 0 && <StatPill label="Outlays" value={fmtMoney(node.total_outlays)} />}
+            {node.naics_code && <StatPill label="NAICS" value={node.naics_code} />}
+          </>
         )}
         {isLobbyist && (
           <>
@@ -336,6 +352,28 @@ export default function RepDetail({ node, nodes, edges, onClose, onNavigateTo, o
               </a>
             )}
           </div>
+        </div>
+      )}
+
+      {isContract && (
+        <div className="rep-bill-summary-card">
+          {node.description && <div className="rep-bill-summary-text">{node.description}</div>}
+          <div className="rep-bill-summary-text">
+            {[
+              node.funding_agency ? `Funding: ${node.funding_agency}` : null,
+              node.sub_agency ? `Sub-agency: ${node.sub_agency}` : null,
+              node.naics_description || node.psc_description || null,
+              node.place_of_performance ? `Performance: ${node.place_of_performance}` : null,
+              node.recipient_uei ? `UEI: ${node.recipient_uei}` : null,
+            ].filter(Boolean).join(' | ')}
+          </div>
+          {awardUrl && (
+            <div className="rep-bill-summary-actions">
+              <a className="rep-bill-link" href={awardUrl} target="_blank" rel="noreferrer">
+                View award
+              </a>
+            </div>
+          )}
         </div>
       )}
 
@@ -602,10 +640,13 @@ export default function RepDetail({ node, nodes, edges, onClose, onNavigateTo, o
                 label={contract.label || contract.name || contract.id}
                 sub={[
                   contract.agency,
+                  contract.funding_agency && contract.funding_agency !== contract.agency ? `Funding: ${contract.funding_agency}` : null,
                   amount ? fmtMoney(amount) : null,
                   c.edge.date ? edgeDate(c.edge) : contract.start_date,
+                  contract.naics_code ? `NAICS ${contract.naics_code}` : null,
+                  c.edge.match_confidence ? `${Math.round(c.edge.match_confidence * 100)}% match` : null,
                 ].filter(Boolean).join(' · ')}
-                badge={contract.award_category === 'grant' ? 'Grant' : 'Contract'}
+                badge={contract.award_category === 'grant' ? 'Grant' : contract.award_category === 'idv' ? 'IDV' : 'Contract'}
                 badgeColor="#38bdf8"
                 onClick={() => onNavigateTo?.(contract)}
               />

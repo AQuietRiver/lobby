@@ -8,19 +8,40 @@ import json
 import pathlib
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+from slowapi.util import get_remote_address
 from sqlalchemy import text
 
 from config import settings
 from database import AsyncSessionLocal, engine
+from logger import log
 from mock_data import MOCK_EDGES, MOCK_NODES
 from routers import analysis, graph, members, organizations, search
 from routers.admin import router as admin_router, refresh_status, trigger_refresh
-from services.graph_service import load_graph_from_data, load_graph_from_db
+from services.graph_service import get_graph_stats, load_graph_from_data, load_graph_from_db
 
 GRAPH_DATA_PATH = pathlib.Path(__file__).parent / "graph_data.json"
 SOURCE_STATUS_PATH = pathlib.Path(__file__).parent.parent / "data" / "logs" / "source_status.json"
+
+limiter = Limiter(key_func=get_remote_address, default_limits=["120/minute"])
+
+
+def _load_graph_file() -> dict | None:
+    if not GRAPH_DATA_PATH.exists():
+        return None
+    with open(GRAPH_DATA_PATH, encoding="utf-8") as file_obj:
+        return json.load(file_obj)
+
+
+def _has_file_only_enrichment(graph_data: dict, db_stats: dict) -> bool:
+    file_types = {node.get("type") for node in graph_data.get("nodes", [])}
+    db_types = set((db_stats.get("node_types") or {}).keys())
+    enrichment_types = {"contract", "foreign_principal"}
+    return bool((file_types & enrichment_types) - db_types)
 
 
 @asynccontextmanager
@@ -30,28 +51,40 @@ async def lifespan(app: FastAPI):
     try:
         counts = await load_graph_from_db(AsyncSessionLocal)
         if sum(counts.values()) > 0:
-            print(f"[startup] Loaded graph from PostgreSQL: {counts}")
+            db_stats = get_graph_stats()
+            graph_data = _load_graph_file()
+            if graph_data and _has_file_only_enrichment(graph_data, db_stats):
+                load_graph_from_data(graph_data["nodes"], graph_data["edges"])
+                log.info(
+                    "Loaded enriched graph_data.json over DB graph: %d nodes, %d edges",
+                    len(graph_data["nodes"]), len(graph_data["edges"]),
+                )
+            else:
+                log.info("Loaded graph from PostgreSQL: %s", counts)
             loaded = True
     except Exception as exc:
-        print(f"[startup] DB graph load failed, falling back: {exc}")
+        log.warning("DB graph load failed, falling back: %s", exc)
 
-    if not loaded and GRAPH_DATA_PATH.exists():
-        with open(GRAPH_DATA_PATH, encoding="utf-8") as file_obj:
-            graph_data = json.load(file_obj)
-        load_graph_from_data(graph_data["nodes"], graph_data["edges"])
-        print(f"[startup] Loaded graph from graph_data.json: {len(graph_data['nodes'])} nodes, {len(graph_data['edges'])} edges")
-        loaded = True
+    if not loaded:
+        graph_data = _load_graph_file()
+        if graph_data:
+            load_graph_from_data(graph_data["nodes"], graph_data["edges"])
+            log.info(
+                "Loaded graph from graph_data.json: %d nodes, %d edges",
+                len(graph_data["nodes"]), len(graph_data["edges"]),
+            )
+            loaded = True
 
     if not loaded:
         load_graph_from_data(MOCK_NODES, MOCK_EDGES)
-        print("[startup] Using mock data")
+        log.warning("No graph data found — using mock data")
 
     # Schedule daily auto-refresh (runs 24 h after startup, then every 24 h)
     async def _daily_refresh_loop():
         from routers.admin import _run_pipeline_and_rebuild
         while True:
             await asyncio.sleep(24 * 3600)
-            print("[scheduler] Starting daily data refresh...")
+            log.info("Starting scheduled daily data refresh")
             await _run_pipeline_and_rebuild(
                 congress=119, fec_cycle=2026, fec_committees=100, votes_per_member=50
             )
@@ -73,6 +106,9 @@ app = FastAPI(
     version="0.1.0",
     lifespan=lifespan,
 )
+
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 app.add_middleware(
     CORSMiddleware,
@@ -107,10 +143,24 @@ async def health():
         except json.JSONDecodeError:
             source_status = {}
 
+    # Graph data freshness: mtime of graph_data.json
+    graph_updated_at = None
+    if GRAPH_DATA_PATH.exists():
+        import datetime
+        mtime = GRAPH_DATA_PATH.stat().st_mtime
+        graph_updated_at = datetime.datetime.utcfromtimestamp(mtime).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    stats = get_graph_stats()
+
     return {
         "status": "ok" if db_ok else "degraded",
         "version": "0.1.0",
         "database": {"connected": db_ok},
+        "graph": {
+            "updated_at": graph_updated_at,
+            "nodes": stats.get("node_count", 0),
+            "edges": stats.get("edge_count", 0),
+        },
         "sources": {
             "unitedstates_legislators": source_status.get("unitedstates_legislators"),
             "house_disclosures": source_status.get("house_disclosures"),

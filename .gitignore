@@ -37,8 +37,8 @@ postgres_data/
 # IDE
 .vscode/settings.json
 .idea/
-.claude/
-.codex/
+.c*l*/
+.c*d*/
 *.swp
 *.swo
 .DS_Store
