@@ -240,13 +240,19 @@ export default function App() {
     setMousePos({ x: event.clientX, y: event.clientY })
   }, [])
 
+  // Expensive category graph — cached independently of phase/focusNode so
+  // globe→focus→globe doesn't recompute it from scratch.
+  const categoryGraph = useMemo(() => {
+    if (!allNodes.length || !activeScope.categories.length) return { nodes: [], edges: [] }
+    return buildCategoryGraph(allNodes, allEdges, activeScope.categories, activeScope.industries)
+  }, [activeScope, allNodes, allEdges])
+
   // Step 1: full category-filtered or neighborhood graph (no cap)
   const rawOverviewGraph = useMemo(() => {
     if (phase === 'filter' || !allNodes.length) return { nodes: [], edges: [] }
     if (phase === 'focus' && focusNode) return buildNodeNeighborhood(allNodes, allEdges, focusNode.id)
-    if (!activeScope.categories.length) return { nodes: [], edges: [] }
-    return buildCategoryGraph(allNodes, allEdges, activeScope.categories, activeScope.industries)
-  }, [phase, activeScope, focusNode, allNodes, allEdges])
+    return categoryGraph
+  }, [phase, focusNode, categoryGraph, allNodes, allEdges])
 
   // Step 2: for globe phase apply name filter + composite ranking + cap
   const { overviewNodes, overviewEdges, totalOverviewCount } = useMemo(() => {
@@ -287,7 +293,7 @@ export default function App() {
       if (options.detailNode !== undefined) setDetailNode(options.detailNode)
       setPhase(nextPhase)
       setExiting(false)
-    }, 320)
+    }, 150)
   }, [])
 
   const handleExplore = useCallback((scope) => transitionTo('globe', { scope }), [transitionTo])
@@ -364,13 +370,18 @@ export default function App() {
   )
   const handleBack = useCallback(() => {
     if (phase === 'focus') {
-      handleBackToOverview()
+      // If there's no active scope (e.g. arrived via spotlight jump), go straight to filter
+      if (activeScope.categories.length > 0) {
+        handleBackToOverview()
+      } else {
+        handleBackToFilter()
+      }
       return
     }
     if (phase === 'globe') {
       handleBackToFilter()
     }
-  }, [phase, handleBackToFilter, handleBackToOverview])
+  }, [phase, activeScope, handleBackToFilter, handleBackToOverview])
   const handleNavigateTo = useCallback(
     (node) => transitionTo('focus', { focusNode: node, detailNode: node }),
     [transitionTo],

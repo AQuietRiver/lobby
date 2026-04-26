@@ -770,7 +770,7 @@ button {
   overflow: hidden;
   opacity: 1;
   transform: scale(1);
-  transition: opacity 300ms ease, transform 300ms ease;
+  transition: opacity 140ms ease, transform 140ms ease;
 }
 
 .phase-wrap.phase-exit {
@@ -1239,7 +1239,7 @@ button {
   opacity: 0;
   transform: translateY(10px);
   pointer-events: none;
-  transition: opacity 300ms ease, transform 300ms ease;
+  transition: opacity 140ms ease, transform 140ms ease;
 }
 
 .explore-cta.visible {
