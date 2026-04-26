@@ -1,11 +1,9 @@
 """
 FARA (Foreign Agents Registration Act) ingestion.
-Pulls lobbyists registered as foreign agents and the foreign principals
-(governments, entities) they represent. Invisible in Senate LDA data.
+Pulls foreign-agent registrants and the foreign principals they represent.
 
-API: https://efile.fara.gov/api/v1/
-Bulk CSV: https://efile.fara.gov/bulk/
-No API key required.
+Bulk ZIP files and API endpoints are published by DOJ FARA and do not require
+an API key.
 """
 from __future__ import annotations
 
@@ -14,16 +12,16 @@ import csv
 import io
 import json
 import sys
+import zipfile
 from pathlib import Path
 
 import httpx
 
 _API_BASE = "https://efile.fara.gov/api/v1"
-_BULK_BASE = "https://efile.fara.gov/bulk"
+_BULK_BASE = "https://efile.fara.gov/bulk/zip"
 
-# Bulk CSV filenames as published by DOJ FARA
-_REGISTRANT_CSV = "FARA_All_RegistrantsList.csv"
-_PRINCIPAL_CSV = "FARA_All_ForeignPrincipals.csv"
+_REGISTRANT_ZIP = "FARA_All_Registrants.csv.zip"
+_PRINCIPAL_ZIP = "FARA_All_ForeignPrincipals.csv.zip"
 
 
 async def _get_json(client: httpx.AsyncClient, url: str, params: dict | None = None) -> dict:
@@ -32,45 +30,58 @@ async def _get_json(client: httpx.AsyncClient, url: str, params: dict | None = N
     return resp.json()
 
 
+def _first_value(row: dict, *keys: str) -> str:
+    lowered = {str(key).lower().replace(" ", "_"): value for key, value in row.items()}
+    for key in keys:
+        value = row.get(key)
+        if value:
+            return str(value).strip()
+        value = lowered.get(key.lower().replace(" ", "_"))
+        if value:
+            return str(value).strip()
+    return ""
+
+
+def _read_zip_csv(content: bytes) -> list[dict]:
+    with zipfile.ZipFile(io.BytesIO(content)) as archive:
+        csv_names = [name for name in archive.namelist() if name.lower().endswith(".csv")]
+        if not csv_names:
+            return []
+        with archive.open(csv_names[0]) as csv_file:
+            text = io.TextIOWrapper(csv_file, encoding="iso-8859-1", newline="")
+            return list(csv.DictReader(text))
+
+
 async def fetch_active_registrants(limit: int = 500) -> list[dict]:
     """
-    Return active FARA registrants (US lobbyists/firms working for foreign principals).
-    Tries the bulk CSV first; falls back to the JSON API.
+    Return active FARA registrants. Bulk data includes active and terminated
+    records, so terminated rows are filtered out when a termination date exists.
     """
     registrants: list[dict] = []
 
-    async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
-        # ── Bulk CSV path ────────────────────────────────────────────────────
+    async with httpx.AsyncClient(timeout=60, follow_redirects=True) as client:
         try:
-            resp = await client.get(f"{_BULK_BASE}/{_REGISTRANT_CSV}")
-            if resp.status_code == 200 and resp.text.strip():
-                reader = csv.DictReader(io.StringIO(resp.text))
-                for row in reader:
-                    reg_num = (
-                        row.get("Registration Number")
-                        or row.get("RegistrationNumber")
-                        or row.get("REGISTRATION_NUMBER")
-                        or ""
-                    ).strip()
-                    name = (
-                        row.get("Name")
-                        or row.get("RegistrantName")
-                        or row.get("REGISTRANT_NAME")
-                        or ""
-                    ).strip()
+            resp = await client.get(f"{_BULK_BASE}/{_REGISTRANT_ZIP}")
+            if resp.status_code == 200 and resp.content:
+                for row in _read_zip_csv(resp.content):
+                    reg_num = _first_value(row, "Registration_Number", "Registration Number", "RegistrationNumber")
+                    name = _first_value(row, "Name", "RegistrantName", "REGISTRANT_NAME")
                     if not reg_num or not name:
+                        continue
+                    if _first_value(row, "Termination_Date", "Termination Date"):
                         continue
                     registrants.append({
                         "id": f"fara_reg_{reg_num}",
                         "registration_number": reg_num,
                         "registrant_name": name,
-                        "address": (row.get("Address") or row.get("ADDRESS") or "").strip(),
-                        "registration_date": (
-                            row.get("RegistrationDate")
-                            or row.get("Date")
-                            or row.get("REGISTRATION_DATE")
-                            or ""
-                        ).strip(),
+                        "address": " ".join(part for part in [
+                            _first_value(row, "Address", "Address_1"),
+                            _first_value(row, "Address_2"),
+                            _first_value(row, "City"),
+                            _first_value(row, "State"),
+                            _first_value(row, "Zip"),
+                        ] if part),
+                        "registration_date": _first_value(row, "Registration_Date", "RegistrationDate", "Date"),
                         "source": "fara_bulk",
                     })
                     if len(registrants) >= limit:
@@ -78,53 +89,42 @@ async def fetch_active_registrants(limit: int = 500) -> list[dict]:
                 if registrants:
                     return registrants
         except Exception as exc:
-            print(f"[fara] Bulk CSV registrants failed ({exc}), trying JSON API…")
+            print(f"[fara] Bulk ZIP registrants failed ({exc}), trying JSON API...")
 
-        # ── JSON API fallback ────────────────────────────────────────────────
         try:
-            page = 1
-            while len(registrants) < limit:
-                data = await _get_json(
-                    client,
-                    f"{_API_BASE}/Registrants/json",
-                    params={"page": page, "numrecords": min(100, limit - len(registrants))},
-                )
-                # Response shape varies; try common wrappers
-                items = (
-                    data.get("REGISTRANTLIST", {}).get("REGISTRANT")
-                    or data.get("RegistrantList", {}).get("Registrant")
-                    or (data if isinstance(data, list) else [])
-                )
-                if not items:
+            data = await _get_json(client, f"{_API_BASE}/Registrants/json/Active")
+            items = (
+                data.get("REGISTRANTLIST", {}).get("REGISTRANT")
+                or data.get("RegistrantList", {}).get("Registrant")
+                or (data if isinstance(data, list) else [])
+            )
+            for item in items:
+                if len(registrants) >= limit:
                     break
-                for item in items:
-                    reg_num = str(
-                        item.get("RegistrationNumber")
-                        or item.get("REGISTRATION_NUMBER")
-                        or item.get("registrationNumber")
-                        or ""
-                    ).strip()
-                    name = str(
-                        item.get("Name")
-                        or item.get("REGISTRANT_NAME")
-                        or item.get("registrantName")
-                        or ""
-                    ).strip()
-                    if not reg_num or not name:
-                        continue
-                    registrants.append({
-                        "id": f"fara_reg_{reg_num}",
-                        "registration_number": reg_num,
-                        "registrant_name": name,
-                        "address": str(item.get("Address") or item.get("ADDRESS") or "").strip(),
-                        "registration_date": str(
-                            item.get("RegistrationDate") or item.get("REGISTRATION_DATE") or ""
-                        ).strip(),
-                        "source": "fara_api",
-                    })
-                page += 1
-                if len(items) < 100:
-                    break
+                reg_num = str(
+                    item.get("RegistrationNumber")
+                    or item.get("REGISTRATION_NUMBER")
+                    or item.get("registrationNumber")
+                    or ""
+                ).strip()
+                name = str(
+                    item.get("Name")
+                    or item.get("REGISTRANT_NAME")
+                    or item.get("registrantName")
+                    or ""
+                ).strip()
+                if not reg_num or not name:
+                    continue
+                registrants.append({
+                    "id": f"fara_reg_{reg_num}",
+                    "registration_number": reg_num,
+                    "registrant_name": name,
+                    "address": str(item.get("Address") or item.get("ADDRESS") or "").strip(),
+                    "registration_date": str(
+                        item.get("RegistrationDate") or item.get("REGISTRATION_DATE") or ""
+                    ).strip(),
+                    "source": "fara_api",
+                })
         except Exception as exc:
             print(f"[fara] JSON API registrants failed: {exc}")
 
@@ -133,52 +133,36 @@ async def fetch_active_registrants(limit: int = 500) -> list[dict]:
 
 async def fetch_foreign_principals(limit: int = 1000) -> list[dict]:
     """
-    Return foreign principals — the foreign governments/entities behind each registrant.
+    Return active foreign principals from DOJ FARA bulk data.
     """
     principals: list[dict] = []
 
-    async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
-        # ── Bulk CSV path ────────────────────────────────────────────────────
+    async with httpx.AsyncClient(timeout=60, follow_redirects=True) as client:
         try:
-            resp = await client.get(f"{_BULK_BASE}/{_PRINCIPAL_CSV}")
-            if resp.status_code == 200 and resp.text.strip():
-                reader = csv.DictReader(io.StringIO(resp.text))
-                for row in reader:
-                    reg_num = (
-                        row.get("Registration Number")
-                        or row.get("RegistrationNumber")
-                        or ""
-                    ).strip()
-                    name = (
-                        row.get("Foreign Principal")
-                        or row.get("ForeignPrincipalName")
-                        or row.get("FOREIGN_PRINCIPAL_NAME")
-                        or ""
-                    ).strip()
-                    if not name:
+            resp = await client.get(f"{_BULK_BASE}/{_PRINCIPAL_ZIP}")
+            if resp.status_code == 200 and resp.content:
+                for row in _read_zip_csv(resp.content):
+                    reg_num = _first_value(row, "Registration_Number", "Registration Number", "RegistrationNumber")
+                    name = _first_value(row, "Foreign_Principal_Name", "Foreign Principal", "ForeignPrincipalName", "Name")
+                    if not reg_num or not name:
                         continue
-                    country = (
-                        row.get("Country/Location Represented")
-                        or row.get("Country")
-                        or row.get("COUNTRY_OF_OPERATIONS")
-                        or ""
-                    ).strip()
+                    if _first_value(row, "Termination_Date", "Termination Date"):
+                        continue
+                    country = _first_value(
+                        row,
+                        "Country/Location Represented",
+                        "Country",
+                        "Country_Name",
+                        "COUNTRY_OF_OPERATIONS",
+                    )
                     principal_id = f"fp_{reg_num}_{name[:40].lower().replace(' ', '_')}"
                     principals.append({
                         "id": principal_id,
                         "registration_number": reg_num,
                         "name": name,
                         "country": country,
-                        "entity_type": (
-                            row.get("Foreign Principal Type")
-                            or row.get("FOREIGN_PRINCIPAL_TYPE")
-                            or ""
-                        ).strip(),
-                        "registration_date": (
-                            row.get("Date Entered")
-                            or row.get("RegistrationDate")
-                            or ""
-                        ).strip(),
+                        "entity_type": _first_value(row, "Foreign_Principal_Type", "Foreign Principal Type"),
+                        "registration_date": _first_value(row, "Registration_Date", "Date Entered", "RegistrationDate"),
                         "source": "fara_bulk",
                     })
                     if len(principals) >= limit:
@@ -186,70 +170,11 @@ async def fetch_foreign_principals(limit: int = 1000) -> list[dict]:
                 if principals:
                     return principals
         except Exception as exc:
-            print(f"[fara] Bulk CSV principals failed ({exc}), trying JSON API…")
-
-        # ── JSON API fallback ────────────────────────────────────────────────
-        try:
-            page = 1
-            while len(principals) < limit:
-                data = await _get_json(
-                    client,
-                    f"{_API_BASE}/ForeignPrincipals/json",
-                    params={"page": page, "numrecords": min(100, limit - len(principals))},
-                )
-                items = (
-                    data.get("FOREIGNPRINCIPALLIST", {}).get("FOREIGNPRINCIPAL")
-                    or data.get("ForeignPrincipalList", {}).get("ForeignPrincipal")
-                    or (data if isinstance(data, list) else [])
-                )
-                if not items:
-                    break
-                for item in items:
-                    reg_num = str(
-                        item.get("RegistrationNumber")
-                        or item.get("REGISTRATION_NUMBER")
-                        or ""
-                    ).strip()
-                    name = str(
-                        item.get("ForeignPrincipalName")
-                        or item.get("FOREIGN_PRINCIPAL_NAME")
-                        or item.get("Name")
-                        or ""
-                    ).strip()
-                    if not name:
-                        continue
-                    country = str(
-                        item.get("CountryOfOperations")
-                        or item.get("COUNTRY_OF_OPERATIONS")
-                        or item.get("Country")
-                        or ""
-                    ).strip()
-                    principal_id = f"fp_{reg_num}_{name[:40].lower().replace(' ', '_')}"
-                    principals.append({
-                        "id": principal_id,
-                        "registration_number": reg_num,
-                        "name": name,
-                        "country": country,
-                        "entity_type": str(
-                            item.get("ForeignPrincipalType")
-                            or item.get("FOREIGN_PRINCIPAL_TYPE")
-                            or ""
-                        ).strip(),
-                        "registration_date": str(
-                            item.get("RegistrationDate") or item.get("REGISTRATION_DATE") or ""
-                        ).strip(),
-                        "source": "fara_api",
-                    })
-                page += 1
-                if len(items) < 100:
-                    break
-        except Exception as exc:
-            print(f"[fara] JSON API principals failed: {exc}")
+            print(f"[fara] Bulk ZIP principals failed: {exc}")
 
     return principals
 
 
-# ── Standalone runner ──────────────────────────────────────────────────────────
 if __name__ == "__main__":
     import argparse
     from datetime import datetime
@@ -263,11 +188,11 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     async def _main():
-        print("[fara] Fetching active registrants…")
+        print("[fara] Fetching active registrants...")
         registrants = await fetch_active_registrants(limit=args.limit)
         print(f"  -> {len(registrants)} registrants")
 
-        print("[fara] Fetching foreign principals…")
+        print("[fara] Fetching foreign principals...")
         principals = await fetch_foreign_principals(limit=args.limit * 2)
         print(f"  -> {len(principals)} foreign principals")
 

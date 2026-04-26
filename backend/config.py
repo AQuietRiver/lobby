@@ -11,6 +11,11 @@ class Settings(BaseSettings):
     lda_api_key: str = ""
     lda_base_url: str = "https://lda.senate.gov/api/v1"
     govinfo_api_key: str = ""
+    # SEC EDGAR — no key required but a valid User-Agent is mandatory per SEC policy.
+    # Format: "AppName/Version (contact@email.com)"
+    sec_user_agent: str = "LobbyTrace/1.0 (admin@example.com)"
+    # Optional: OpenSecrets live API key (currently only local-export mode is used)
+    opensecrets_api_key: str = ""
     debug: bool = True
     cors_origins: str = "http://localhost:5173"
 

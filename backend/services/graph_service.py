@@ -429,51 +429,56 @@ def get_graph_stats() -> dict[str, Any]:
 
 
 def find_shell_corp_chains(max_depth: int = 5) -> list[ShellCorpPath]:
-    chains: list[ShellCorpPath] = []
-    ownership_graph = nx.DiGraph(
-        (u, v, d)
-        for u, v, d in _graph.edges(data=True)
-        if d.get("type") in ("OWNS", "AFFILIATED_WITH")
-    )
+    cache_key = f"shell-chains:{max_depth}"
 
-    for source in list(ownership_graph.nodes):
-        node_data = _graph.nodes.get(source, {})
-        if node_data.get("type") not in ("organization", "shell_corp"):
-            continue
+    def _build() -> list[ShellCorpPath]:
+        chains: list[ShellCorpPath] = []
+        ownership_graph = nx.DiGraph(
+            (u, v, d)
+            for u, v, d in _graph.edges(data=True)
+            if d.get("type") in ("OWNS", "AFFILIATED_WITH")
+        )
 
-        for target in list(ownership_graph.nodes):
-            if source == target:
-                continue
-            try:
-                paths = list(nx.all_simple_paths(ownership_graph, source, target, cutoff=max_depth))
-            except (nx.NodeNotFound, nx.NetworkXError):
+        for source in list(ownership_graph.nodes):
+            node_data = _graph.nodes.get(source, {})
+            if node_data.get("type") not in ("organization", "shell_corp"):
                 continue
 
-            for path in paths:
-                hops = len(path) - 1
-                if hops < 2:
+            for target in list(ownership_graph.nodes):
+                if source == target:
+                    continue
+                try:
+                    paths = list(nx.all_simple_paths(ownership_graph, source, target, cutoff=max_depth))
+                except (nx.NodeNotFound, nx.NetworkXError):
                     continue
 
-                llc_count = sum(
-                    1
-                    for node_id in path
-                    if _graph.nodes.get(node_id, {}).get("is_llc", False)
-                    or _graph.nodes.get(node_id, {}).get("dark_money", False)
-                    or _graph.nodes.get(node_id, {}).get("type") == "shell_corp"
-                )
-                score = min(1.0, (hops / max_depth) * 0.5 + (llc_count / len(path)) * 0.5)
-                if score >= 0.3:
-                    labels = [_graph.nodes.get(node_id, {}).get("label", node_id) for node_id in path]
-                    chains.append(ShellCorpPath(path=path, hops=hops, suspicion_score=round(score, 3), labels=labels))
+                for path in paths:
+                    hops = len(path) - 1
+                    if hops < 2:
+                        continue
 
-    seen = set()
-    unique = []
-    for chain in sorted(chains, key=lambda item: -item.suspicion_score):
-        key = tuple(chain.path)
-        if key not in seen:
-            seen.add(key)
-            unique.append(chain)
-    return unique[:50]
+                    llc_count = sum(
+                        1
+                        for node_id in path
+                        if _graph.nodes.get(node_id, {}).get("is_llc", False)
+                        or _graph.nodes.get(node_id, {}).get("dark_money", False)
+                        or _graph.nodes.get(node_id, {}).get("type") == "shell_corp"
+                    )
+                    score = min(1.0, (hops / max_depth) * 0.5 + (llc_count / len(path)) * 0.5)
+                    if score >= 0.3:
+                        labels = [_graph.nodes.get(node_id, {}).get("label", node_id) for node_id in path]
+                        chains.append(ShellCorpPath(path=path, hops=hops, suspicion_score=round(score, 3), labels=labels))
+
+        seen = set()
+        unique = []
+        for chain in sorted(chains, key=lambda item: -item.suspicion_score):
+            key = tuple(chain.path)
+            if key not in seen:
+                seen.add(key)
+                unique.append(chain)
+        return unique[:50]
+
+    return _cached(cache_key, _build)
 
 
 def trace_money_path(donor_id: str, recipient_id: str, max_hops: int = 5) -> list[ShellCorpPath]:
@@ -503,78 +508,70 @@ def get_money_trail_details(donor_id: str, recipient_id: str, max_hops: int = 5)
     if donor_id not in _graph or recipient_id not in _graph:
         return []
 
-    money_graph = nx.DiGraph(
-        (u, v, d)
-        for u, v, d in _graph.edges(data=True)
-        if d.get("type") in {"DONATED_TO", "PAID_TO_LOBBY"} and float(d.get("amount", 0) or 0) > 0
-    )
+    cache_key = f"money-trail-details:{donor_id}:{recipient_id}:{max_hops}"
 
-    trails: list[MoneyTrail] = []
-    try:
-        for path in nx.all_simple_paths(money_graph, donor_id, recipient_id, cutoff=max_hops):
-            segments: list[MoneyTrailSegment] = []
-            amounts: list[float] = []
+    def _build() -> list[MoneyTrail]:
+        money_graph = nx.DiGraph(
+            (u, v, d)
+            for u, v, d in _graph.edges(data=True)
+            if d.get("type") in {"DONATED_TO", "PAID_TO_LOBBY"} and _safe_float(d.get("amount")) > 0
+        )
 
-            for source, target in zip(path, path[1:]):
-                attrs = money_graph.get_edge_data(source, target) or {}
-                amount = float(attrs.get("amount", 0) or 0)
-                if amount > 0:
-                    amounts.append(amount)
-                segments.append(MoneyTrailSegment(
-                    edge_id=attrs.get("id", f"{source}__{target}"),
-                    source=source,
-                    target=target,
-                    type=attrs.get("type", "RELATED_TO"),
-                    amount=amount or None,
-                    date=attrs.get("date") or attrs.get("filing_date"),
-                    source_dataset=attrs.get("source_dataset"),
-                    source_record_id=attrs.get("source_record_id"),
+        trails: list[MoneyTrail] = []
+        try:
+            for path in nx.all_simple_paths(money_graph, donor_id, recipient_id, cutoff=max_hops):
+                segments: list[MoneyTrailSegment] = []
+                amounts: list[float] = []
+
+                for source, target in zip(path, path[1:]):
+                    attrs = money_graph.get_edge_data(source, target) or {}
+                    amount = _safe_float(attrs.get("amount"))
+                    if amount > 0:
+                        amounts.append(amount)
+                    segments.append(MoneyTrailSegment(
+                        edge_id=attrs.get("id", f"{source}__{target}"),
+                        source=source,
+                        target=target,
+                        type=attrs.get("type", "RELATED_TO"),
+                        amount=amount or None,
+                        date=attrs.get("date") or attrs.get("filing_date"),
+                        source_dataset=attrs.get("source_dataset"),
+                        source_record_id=attrs.get("source_record_id"),
+                    ))
+
+                weakest_link = min(amounts) if amounts else 0.0
+                trails.append(MoneyTrail(
+                    path=path,
+                    labels=[_graph.nodes.get(node_id, {}).get("label", node_id) for node_id in path],
+                    hops=len(path) - 1,
+                    total_amount=round(weakest_link, 2),
+                    weakest_link_amount=round(weakest_link, 2),
+                    traceable_hops=len(amounts),
+                    segments=segments,
                 ))
+        except (nx.NodeNotFound, nx.NetworkXError):
+            return []
 
-            weakest_link = min(amounts) if amounts else 0.0
-            trails.append(MoneyTrail(
-                path=path,
-                labels=[_graph.nodes.get(node_id, {}).get("label", node_id) for node_id in path],
-                hops=len(path) - 1,
-                total_amount=round(weakest_link, 2),
-                weakest_link_amount=round(weakest_link, 2),
-                traceable_hops=len(amounts),
-                segments=segments,
-            ))
-    except (nx.NodeNotFound, nx.NetworkXError):
-        return []
+        return sorted(trails, key=lambda item: (-item.traceable_hops, -item.total_amount, item.hops))
 
-    return sorted(trails, key=lambda item: (-item.traceable_hops, -item.total_amount, item.hops))
+    return _cached(cache_key, _build)
 
 
 def _slice_full_graph(limit: int, offset: int) -> GraphResponse:
-    node_ids = list(_graph.nodes)[offset: offset + limit]
+    snapshot = _graph_response_snapshot()
+    node_ids = snapshot["node_ids"][offset: offset + limit]
     node_id_set = set(node_ids)
 
-    nodes = [
-        GraphNode(
-            id=node_id,
-            type=attrs.get("type", "organization"),
-            label=attrs.get("label") or attrs.get("name") or node_id,
-            data={key: value for key, value in attrs.items() if key not in ("type", "label")},
-        )
-        for node_id, attrs in ((node_id, _graph.nodes[node_id]) for node_id in node_ids)
-    ]
+    nodes = [snapshot["nodes_by_id"][node_id] for node_id in node_ids]
 
     edges: list[GraphEdge] = []
-    for source, target, attrs in _graph.edges(data=True):
-        if source not in node_id_set and target not in node_id_set:
-            continue
-        edge_id = attrs.get("id", f"{source}__{target}__{attrs.get('type', '')}")
-        amount = attrs.get("amount", 0) or 0
-        edges.append(GraphEdge(
-            id=edge_id,
-            source=source,
-            target=target,
-            type=attrs.get("type", "RELATED_TO"),
-            weight=_normalize_amount(float(amount)) if amount else 1.0,
-            data={key: value for key, value in attrs.items() if key not in ("id", "type")},
-        ))
+    seen_edge_ids = set()
+    for node_id in node_id_set:
+        for edge in snapshot["edges_by_node"].get(node_id, []):
+            if edge.id in seen_edge_ids:
+                continue
+            seen_edge_ids.add(edge.id)
+            edges.append(edge)
 
     return GraphResponse(nodes=nodes, edges=edges)
 
@@ -640,26 +637,65 @@ def _subgraph_to_response(subgraph: nx.DiGraph) -> GraphResponse:
     edges: list[GraphEdge] = []
 
     for node_id, attrs in subgraph.nodes(data=True):
-        nodes.append(GraphNode(
-            id=node_id,
-            type=attrs.get("type", "organization"),
-            label=attrs.get("label") or attrs.get("name") or node_id,
-            data={key: value for key, value in attrs.items() if key not in ("type", "label")},
-        ))
+        nodes.append(_node_to_response(node_id, attrs))
 
     for source, target, attrs in subgraph.edges(data=True):
-        edge_id = attrs.get("id", f"{source}__{target}__{attrs.get('type', '')}")
-        amount = attrs.get("amount", 0) or 0
-        edges.append(GraphEdge(
-            id=edge_id,
-            source=source,
-            target=target,
-            type=attrs.get("type", "RELATED_TO"),
-            weight=_normalize_amount(float(amount)) if amount else 1.0,
-            data={key: value for key, value in attrs.items() if key not in ("id", "type")},
-        ))
+        edges.append(_edge_to_response(source, target, attrs))
 
     return GraphResponse(nodes=nodes, edges=edges)
+
+
+def _graph_response_snapshot() -> dict[str, Any]:
+    def _build() -> dict[str, Any]:
+        node_ids = list(_graph.nodes)
+        nodes_by_id = {
+            node_id: _node_to_response(node_id, attrs)
+            for node_id, attrs in _graph.nodes(data=True)
+        }
+        edges_by_node: dict[str, list[GraphEdge]] = defaultdict(list)
+
+        for source, target, attrs in _graph.edges(data=True):
+            edge = _edge_to_response(source, target, attrs)
+            edges_by_node[source].append(edge)
+            if target != source:
+                edges_by_node[target].append(edge)
+
+        return {
+            "node_ids": node_ids,
+            "nodes_by_id": nodes_by_id,
+            "edges_by_node": edges_by_node,
+        }
+
+    return _cached("graph:response-snapshot", _build)
+
+
+def _node_to_response(node_id: str, attrs: dict[str, Any]) -> GraphNode:
+    return GraphNode(
+        id=node_id,
+        type=attrs.get("type", "organization"),
+        label=attrs.get("label") or attrs.get("name") or node_id,
+        data={key: value for key, value in attrs.items() if key not in ("type", "label")},
+    )
+
+
+def _edge_to_response(source: str, target: str, attrs: dict[str, Any]) -> GraphEdge:
+    edge_id = attrs.get("id", f"{source}__{target}__{attrs.get('type', '')}")
+    amount = _safe_float(attrs.get("amount"))
+    return GraphEdge(
+        id=edge_id,
+        source=source,
+        target=target,
+        type=attrs.get("type", "RELATED_TO"),
+        weight=_normalize_amount(amount) if amount else 1.0,
+        data={key: value for key, value in attrs.items() if key not in ("id", "type")},
+    )
+
+
+def _safe_float(value: Any) -> float:
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def _normalize_amount(amount: float) -> float:

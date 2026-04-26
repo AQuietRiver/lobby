@@ -28,6 +28,8 @@ GRAPH_DATA_PATH = pathlib.Path(__file__).parent / "graph_data.json"
 SOURCE_STATUS_PATH = pathlib.Path(__file__).parent.parent / "data" / "logs" / "source_status.json"
 
 limiter = Limiter(key_func=get_remote_address, default_limits=["120/minute"])
+_DB_STARTUP_RETRIES = 12
+_DB_STARTUP_RETRY_DELAY_SECONDS = 5
 
 
 def _load_graph_file() -> dict | None:
@@ -44,12 +46,32 @@ def _has_file_only_enrichment(graph_data: dict, db_stats: dict) -> bool:
     return bool((file_types & enrichment_types) - db_types)
 
 
+async def _try_load_graph_from_db_with_retries() -> tuple[dict[str, int] | None, Exception | None]:
+    last_exc: Exception | None = None
+    for attempt in range(1, _DB_STARTUP_RETRIES + 1):
+        try:
+            counts = await load_graph_from_db(AsyncSessionLocal)
+            return counts, None
+        except Exception as exc:
+            last_exc = exc
+            if attempt < _DB_STARTUP_RETRIES:
+                log.warning(
+                    "DB graph load attempt %d/%d failed; retrying in %ss: %s",
+                    attempt,
+                    _DB_STARTUP_RETRIES,
+                    _DB_STARTUP_RETRY_DELAY_SECONDS,
+                    exc,
+                )
+                await asyncio.sleep(_DB_STARTUP_RETRY_DELAY_SECONDS)
+    return None, last_exc
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     loaded = False
 
-    try:
-        counts = await load_graph_from_db(AsyncSessionLocal)
+    counts, db_exc = await _try_load_graph_from_db_with_retries()
+    if counts is not None:
         if sum(counts.values()) > 0:
             db_stats = get_graph_stats()
             graph_data = _load_graph_file()
@@ -62,8 +84,8 @@ async def lifespan(app: FastAPI):
             else:
                 log.info("Loaded graph from PostgreSQL: %s", counts)
             loaded = True
-    except Exception as exc:
-        log.warning("DB graph load failed, falling back: %s", exc)
+    elif db_exc is not None:
+        log.warning("DB graph load failed, falling back: %s", db_exc)
 
     if not loaded:
         graph_data = _load_graph_file()

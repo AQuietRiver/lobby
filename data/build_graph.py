@@ -13,6 +13,7 @@ import re
 import sys
 import uuid
 from collections import defaultdict
+from difflib import SequenceMatcher
 from pathlib import Path
 
 import httpx
@@ -65,6 +66,18 @@ def normalize_entity_name(value: str | None) -> str:
     }
     parts = [part for part in text.split() if part and part not in suffixes]
     return " ".join(parts)
+
+
+def entity_match_score(left: str | None, right: str | None) -> float:
+    left_norm = normalize_entity_name(left)
+    right_norm = normalize_entity_name(right)
+    if not left_norm or not right_norm:
+        return 0.0
+    if left_norm == right_norm:
+        return 1.0
+    if left_norm in right_norm or right_norm in left_norm:
+        return 0.92
+    return round(SequenceMatcher(None, left_norm, right_norm).ratio(), 3)
 
 
 def normalize_person_name(value: str | None) -> str:
@@ -695,6 +708,66 @@ def build_foreign_principal_node(fp: dict) -> dict:
     }
 
 
+def build_sec_company_node(record: dict) -> dict:
+    """Build an organization/company node enriched with SEC EDGAR data."""
+    cik = str(record.get("cik") or "").strip()
+    legal_name = str(record.get("legal_name") or record.get("query_name") or "").strip()
+    tickers = record.get("tickers") or []
+    return {
+        "id": f"sec_{cik}" if cik else f"org_{slugify(legal_name)}",
+        "type": "organization",
+        "label": legal_name,
+        "name": legal_name,
+        "cik": cik,
+        "ticker": tickers[0] if tickers else "",
+        "tickers": tickers,
+        "exchanges": record.get("exchanges") or [],
+        "sic_code": record.get("sic_code", ""),
+        "sic_description": record.get("sic_description", ""),
+        "entity_type": record.get("entity_type", ""),
+        "category": record.get("category", ""),
+        "ein": record.get("ein", ""),
+        "fiscal_year_end": record.get("fiscal_year_end", ""),
+        "state_of_incorporation": record.get("state_of_incorporation", ""),
+        "business_city": record.get("business_city", ""),
+        "business_state": record.get("business_state", ""),
+        "total_assets": record.get("xbrl_assets"),
+        "revenues": record.get("xbrl_revenues"),
+        "net_income": record.get("xbrl_netincomeloss"),
+        "recent_filings": record.get("recent_filings") or [],
+        "sec_match_score": record.get("match_score"),
+        "sec_match_method": record.get("match_method", ""),
+        "source_dataset": "sec_edgar",
+        "disclosure_score": 0.85,  # publicly traded companies have high disclosure
+        "is_llc": False,
+        "dark_money": False,
+    }
+
+
+def build_527_org_node(record: dict) -> dict:
+    """Build an organization node for an IRS 527 political org."""
+    ein = str(record.get("ein") or "").strip()
+    name = str(record.get("name") or "").strip()
+    return {
+        "id": f"irs527_org_{ein}" if ein else f"org_{slugify(name)}",
+        "type": "organization",
+        "label": name,
+        "name": name,
+        "ein": ein,
+        "state": record.get("state", ""),
+        "city": record.get("city", ""),
+        "is_527": True,
+        "irs_type": "527",
+        "purpose_code": record.get("purpose_code", ""),
+        "filing_date": record.get("filing_date", ""),
+        "source_year": record.get("source_year", ""),
+        "source_dataset": "irs_8871",
+        "dark_money": True,  # 527s do not fully disclose donors
+        "disclosure_score": 0.25,
+        "is_llc": False,
+    }
+
+
 def build_contract_node(contract: dict) -> dict:
     label = f"{contract.get('agency', 'Agency')} contract — {contract.get('recipient_name', '')}"
     return {
@@ -703,17 +776,37 @@ def build_contract_node(contract: dict) -> dict:
         "label": label[:120],
         "name": label[:120],
         "award_id": contract.get("award_id", ""),
+        "generated_internal_id": contract.get("generated_internal_id", ""),
         "recipient_name": contract.get("recipient_name", ""),
+        "recipient_query_name": contract.get("recipient_query_name", ""),
+        "recipient_id": contract.get("recipient_id", ""),
+        "recipient_uei": contract.get("recipient_uei", ""),
+        "recipient_duns": contract.get("recipient_duns", ""),
         "amount": contract.get("amount", 0),
+        "total_outlays": contract.get("total_outlays", 0),
         "agency": contract.get("agency", ""),
+        "agency_code": contract.get("agency_code", ""),
         "sub_agency": contract.get("sub_agency", ""),
+        "sub_agency_code": contract.get("sub_agency_code", ""),
+        "funding_agency": contract.get("funding_agency", ""),
+        "funding_agency_code": contract.get("funding_agency_code", ""),
+        "funding_sub_agency": contract.get("funding_sub_agency", ""),
+        "funding_sub_agency_code": contract.get("funding_sub_agency_code", ""),
         "award_type": contract.get("award_type", ""),
         "award_category": contract.get("award_category", "contract"),
         "start_date": contract.get("start_date"),
         "end_date": contract.get("end_date"),
+        "obligation_date": contract.get("obligation_date"),
+        "last_modified_date": contract.get("last_modified_date"),
         "description": contract.get("description", ""),
         "naics_code": contract.get("naics_code", ""),
         "naics_description": contract.get("naics_description", ""),
+        "psc_code": contract.get("psc_code", ""),
+        "psc_description": contract.get("psc_description", ""),
+        "recipient_location": contract.get("recipient_location", ""),
+        "place_of_performance": contract.get("place_of_performance", ""),
+        "award_url": contract.get("award_url", ""),
+        "source_dataset": "usaspending",
     }
 
 
@@ -725,6 +818,8 @@ async def build() -> None:
     fara_cache = latest_json("fara_latest.json") or {}
     irs990_cache = latest_json("irs990_latest.json") or []
     usaspending_cache = latest_json("usaspending_latest.json") or []
+    sec_edgar_cache = latest_json("sec_edgar_latest.json") or []
+    irs527_cache = latest_json("irs527_latest.json") or {}
     opensecrets_filings = load_opensecrets_data()
     fec_candidates, fec_committees_current, committee_to_candidate = load_current_fec_reference_data()
 
@@ -1655,8 +1750,9 @@ async def build() -> None:
         # REPRESENTS edge: lobbyist → foreign principal
         lobbyist_id = fara_registrant_by_reg_number.get(reg_num)
         if lobbyist_id:
+            represents_edge_id = slugify(f"{lobbyist_id}_{fp_node['id']}")
             edges.append({
-                "id": f"fara_represents_{slugify(f'{lobbyist_id}_{fp_node[\"id\"]}')}",
+                "id": f"fara_represents_{represents_edge_id}",
                 "source": lobbyist_id,
                 "target": fp_node["id"],
                 "type": "REPRESENTS",
@@ -1723,35 +1819,306 @@ async def build() -> None:
         query_name = str(contract.get("recipient_query_name") or "").strip()
         if not query_name:
             continue
+        recipient_name = str(contract.get("recipient_name") or "").strip()
+        match_name = recipient_name or query_name
         org_id = org_id_by_name.get(query_name.lower())
         if not org_id:
-            # Try normalized match
-            norm = normalize_entity_name(query_name)
-            org_id = next(
-                (nid for nid, n in nodes.items()
-                 if n.get("type") in {"organization", "shell_corp", "lobbyist"}
-                 and normalize_entity_name(n.get("name")) == norm),
-                None,
-            )
+            org_id = org_id_by_name.get(recipient_name.lower())
         if not org_id:
+            # Try normalized match
+            candidates = [
+                (entity_match_score(match_name, n.get("name")), nid)
+                for nid, n in nodes.items()
+                if n.get("type") in {"organization", "shell_corp", "lobbyist"}
+            ]
+            score, best_id = max(candidates, default=(0.0, None))
+            org_id = best_id if score >= 0.88 else None
+        if not org_id:
+            continue
+        contract_match_score = max(
+            entity_match_score(query_name, nodes[org_id].get("name")),
+            entity_match_score(recipient_name, nodes[org_id].get("name")),
+        )
+        if contract_match_score < 0.72:
             continue
         contract_node = build_contract_node(contract)
         nodes[contract_node["id"]] = contract_node
+        contract_edge_id = slugify(f"{org_id}_{contract['id']}")
         edges.append({
-            "id": f"won_contract_{slugify(f'{org_id}_{contract[\"id\"]}')}",
+            "id": f"won_contract_{contract_edge_id}",
             "source": org_id,
             "target": contract_node["id"],
             "type": "WON_CONTRACT",
             "amount": contract.get("amount", 0),
-            "date": contract.get("start_date"),
+            "total_outlays": contract.get("total_outlays", 0),
+            "date": contract.get("start_date") or contract.get("obligation_date"),
+            "end_date": contract.get("end_date"),
             "agency": contract.get("agency", ""),
+            "agency_code": contract.get("agency_code", ""),
+            "sub_agency": contract.get("sub_agency", ""),
+            "funding_agency": contract.get("funding_agency", ""),
+            "funding_sub_agency": contract.get("funding_sub_agency", ""),
+            "award_category": contract.get("award_category", "contract"),
+            "award_type": contract.get("award_type", ""),
             "naics_code": contract.get("naics_code", ""),
+            "naics_description": contract.get("naics_description", ""),
+            "psc_code": contract.get("psc_code", ""),
+            "psc_description": contract.get("psc_description", ""),
+            "place_of_performance": contract.get("place_of_performance", ""),
+            "award_url": contract.get("award_url", ""),
+            "recipient_uei": contract.get("recipient_uei", ""),
+            "match_confidence": contract_match_score,
             "source_dataset": "usaspending",
             "source_record_id": contract.get("award_id", ""),
             "traceable": True,
         })
         contract_count += 1
     print(f"[build_graph] USASpending WON_CONTRACT edges: {contract_count}")
+    # ─────────────────────────────────────────────────────────────────────────
+
+    # ── SEC EDGAR: enrich org nodes with company financial data ──────────────
+    sec_edgar_enriched = 0
+    sec_edgar_created = 0
+    for record in (sec_edgar_cache if isinstance(sec_edgar_cache, list) else []):
+        if record.get("_duplicate_cik"):
+            continue
+        legal_name = str(record.get("legal_name") or record.get("query_name") or "").strip()
+        query_name = str(record.get("query_name") or "").strip()
+        cik = str(record.get("cik") or "").strip()
+        if not legal_name or not cik:
+            continue
+
+        # Try exact match against existing org nodes first
+        existing_id = org_id_by_name.get(legal_name.lower()) or org_id_by_name.get(query_name.lower())
+
+        # Try fuzzy match if no exact hit
+        if not existing_id:
+            best_score, best_id = max(
+                ((entity_match_score(legal_name, n.get("name")), nid)
+                 for nid, n in nodes.items()
+                 if n.get("type") in {"organization", "shell_corp", "pac", "lobbyist"}),
+                default=(0.0, None),
+            )
+            if best_score >= 0.85 and best_id:
+                existing_id = best_id
+
+        node_id = f"sec_{cik}"
+        if existing_id and existing_id in nodes:
+            # Enrich the existing node with SEC data
+            node = nodes[existing_id]
+            node["cik"] = node.get("cik") or cik
+            node["ticker"] = node.get("ticker") or (record.get("tickers") or [""])[0]
+            node["tickers"] = node.get("tickers") or record.get("tickers") or []
+            node["sic_code"] = node.get("sic_code") or record.get("sic_code", "")
+            node["sic_description"] = node.get("sic_description") or record.get("sic_description", "")
+            node["entity_type"] = node.get("entity_type") or record.get("entity_type", "")
+            if record.get("xbrl_assets") is not None:
+                node["total_assets"] = record.get("xbrl_assets")
+            if record.get("xbrl_revenues") is not None:
+                node["revenues"] = record.get("xbrl_revenues")
+            if record.get("xbrl_netincomeloss") is not None:
+                node["net_income"] = record.get("xbrl_netincomeloss")
+            node["recent_sec_filings"] = record.get("recent_filings") or []
+            node["sec_match_score"] = record.get("match_score")
+            node["source_sec_edgar"] = True
+            node["disclosure_score"] = max(node.get("disclosure_score") or 0.0, 0.80)
+            node["dark_money"] = False  # publicly registered SEC company
+            org_id_by_name.setdefault(legal_name.lower(), existing_id)
+            sec_edgar_enriched += 1
+        else:
+            # Create a new company node
+            company_node = build_sec_company_node(record)
+            nodes[company_node["id"]] = company_node
+            org_id_by_name[legal_name.lower()] = company_node["id"]
+            org_id_by_name[query_name.lower()] = company_node["id"]
+            sec_edgar_created += 1
+
+    print(f"[build_graph] SEC EDGAR: {sec_edgar_enriched} nodes enriched, {sec_edgar_created} new company nodes")
+    # ─────────────────────────────────────────────────────────────────────────
+
+    # ── IRS 527: political org nodes, donor→org edges, org→recipient edges ──
+    irs527_orgs = irs527_cache.get("orgs", []) if isinstance(irs527_cache, dict) else []
+    irs527_contributions = irs527_cache.get("contributions", []) if isinstance(irs527_cache, dict) else []
+    irs527_expenditures = irs527_cache.get("expenditures", []) if isinstance(irs527_cache, dict) else []
+
+    org_527_id_by_ein: dict[str, str] = {}
+    org_527_id_by_name: dict[str, str] = {}
+
+    irs527_org_count = 0
+    for org_rec in irs527_orgs:
+        org_name = str(org_rec.get("name") or "").strip()
+        ein = str(org_rec.get("ein") or "").strip()
+        if not org_name:
+            continue
+
+        # Try to match to an existing org node
+        existing_id = (
+            org_id_by_name.get(org_name.lower())
+            or (f"irs527_org_{ein}" if ein and f"irs527_org_{ein}" in nodes else None)
+        )
+        if not existing_id:
+            best_score, best_id = max(
+                ((entity_match_score(org_name, n.get("name")), nid)
+                 for nid, n in nodes.items()
+                 if n.get("type") in {"organization", "shell_corp"}),
+                default=(0.0, None),
+            )
+            if best_score >= 0.88 and best_id:
+                existing_id = best_id
+
+        if existing_id and existing_id in nodes:
+            node = nodes[existing_id]
+            node["is_527"] = True
+            node["irs_type"] = "527"
+            node["ein"] = node.get("ein") or ein
+            node["dark_money"] = True
+            node["source_irs527"] = True
+            node["disclosure_score"] = min(node.get("disclosure_score") or 1.0, 0.25)
+            if ein:
+                org_527_id_by_ein[ein] = existing_id
+            org_527_id_by_name[org_name.lower()] = existing_id
+        else:
+            org_node = build_527_org_node(org_rec)
+            nodes[org_node["id"]] = org_node
+            if ein:
+                org_527_id_by_ein[ein] = org_node["id"]
+            org_527_id_by_name[org_name.lower()] = org_node["id"]
+            org_id_by_name[org_name.lower()] = org_node["id"]
+            irs527_org_count += 1
+
+    irs527_contrib_count = 0
+    irs527_expend_count = 0
+
+    for contrib in irs527_contributions:
+        recipient_ein = str(contrib.get("recipient_ein") or "").strip()
+        recipient_name = str(contrib.get("recipient_org_name") or "").strip()
+        contributor_name = str(contrib.get("contributor_name") or "").strip()
+        amount = safe_amount(contrib.get("amount"))
+        if not contributor_name or amount <= 0:
+            continue
+
+        # Find the 527 recipient org node
+        recipient_id = (
+            org_527_id_by_ein.get(recipient_ein)
+            or org_527_id_by_name.get(recipient_name.lower())
+            or org_id_by_name.get(recipient_name.lower())
+        )
+        if not recipient_id:
+            if recipient_name:
+                org_node = build_org_node(f"irs527_rcpt_{slugify(recipient_name)}", recipient_name)
+                org_node["is_527"] = True
+                org_node["dark_money"] = True
+                org_node["disclosure_score"] = 0.25
+                nodes[org_node["id"]] = org_node
+                recipient_id = org_node["id"]
+                org_id_by_name[recipient_name.lower()] = recipient_id
+            else:
+                continue
+
+        # Build the donor node
+        donor_key = donor_identity_key(
+            contributor_name,
+            donor_employer=contrib.get("contributor_employer"),
+            donor_occupation=contrib.get("contributor_occupation"),
+        )
+        donor_id = f"donor_{donor_key}"
+        nodes.setdefault(
+            donor_id,
+            build_donor_node(
+                donor_id,
+                donor_name=contributor_name,
+                donor_employer=contrib.get("contributor_employer"),
+                donor_occupation=contrib.get("contributor_occupation"),
+            ),
+        )
+        # Enrich donor with contributor EIN if known
+        contributor_ein = str(contrib.get("contributor_ein") or "").strip()
+        if contributor_ein:
+            nodes[donor_id]["ein"] = contributor_ein
+
+        edges.append({
+            "id": f"irs527_contrib_{donor_key}_{recipient_id}_{slugify(str(contrib.get('date', '')))}",
+            "source": donor_id,
+            "target": recipient_id,
+            "type": "DONATED_TO",
+            "amount": amount,
+            "date": contrib.get("date"),
+            "source_dataset": "irs_8872_contribution",
+            "source_year": contrib.get("source_year"),
+            "provenance": "direct_disclosure",
+            "traceable": True,
+        })
+        irs527_contrib_count += 1
+
+    for expend in irs527_expenditures:
+        org_ein = str(expend.get("org_ein") or "").strip()
+        org_name = str(expend.get("org_name") or "").strip()
+        recipient_name = str(expend.get("recipient_name") or "").strip()
+        amount = safe_amount(expend.get("amount"))
+        if not org_name or not recipient_name or amount <= 0:
+            continue
+
+        org_id = (
+            org_527_id_by_ein.get(org_ein)
+            or org_527_id_by_name.get(org_name.lower())
+            or org_id_by_name.get(org_name.lower())
+        )
+        if not org_id:
+            continue
+
+        # Create or find the expenditure recipient node
+        rcpt_id = org_id_by_name.get(recipient_name.lower())
+        if not rcpt_id:
+            rcpt_node = build_org_node(f"irs527_expend_{slugify(recipient_name)}", recipient_name)
+            nodes[rcpt_node["id"]] = rcpt_node
+            rcpt_id = rcpt_node["id"]
+            org_id_by_name[recipient_name.lower()] = rcpt_id
+
+        edges.append({
+            "id": f"irs527_expend_{org_id}_{rcpt_id}_{slugify(str(expend.get('date', '')))}_{edge_id()}",
+            "source": org_id,
+            "target": rcpt_id,
+            "type": "DONATED_TO",
+            "amount": amount,
+            "date": expend.get("date"),
+            "purpose": expend.get("purpose", ""),
+            "source_dataset": "irs_8872_expenditure",
+            "source_year": expend.get("source_year"),
+            "provenance": "direct_disclosure",
+            "traceable": True,
+        })
+        irs527_expend_count += 1
+
+    print(f"[build_graph] IRS 527: {irs527_org_count} new org nodes, {irs527_contrib_count} contribution edges, "
+          f"{irs527_expend_count} expenditure edges")
+    # ─────────────────────────────────────────────────────────────────────────
+
+    # ── Provenance pass: assign provenance to all edges that lack it ─────────
+    # Maps source_dataset values to provenance labels for consistency
+    _PROVENANCE_MAP = {
+        "fec_schedule_a":             "direct_disclosure",
+        "fec_schedule_b":             "direct_disclosure",
+        "fec_schedule_b_live":        "direct_disclosure",
+        "opensecrets_fec_pas2":       "direct_disclosure",
+        "opensecrets_exact_bill":     "direct_disclosure",
+        "opensecrets_lobbying":       "direct_disclosure",
+        "lda_filings":                "direct_disclosure",
+        "fara":                       "direct_disclosure",
+        "usaspending":                "direct_disclosure",
+        "irs_8872_contribution":      "direct_disclosure",
+        "irs_8872_expenditure":       "direct_disclosure",
+        "derived_candidate_committee_receipts": "probable_match",
+        "derived_donor_affiliation":  "probable_match",
+        "opensecrets_fec_committee":  "connected_org",
+        "lda_filings_inferred":       "inferred_influence",
+        "lda_bill_inference":         "inferred_influence",
+        "sec_edgar":                  "sec_filing",
+    }
+    for edge in edges:
+        if not edge.get("provenance"):
+            edge["provenance"] = _PROVENANCE_MAP.get(
+                str(edge.get("source_dataset") or ""), "direct_disclosure"
+            )
     # ─────────────────────────────────────────────────────────────────────────
 
     filtered_edges = [edge for edge in edges if edge.get("source") in nodes and edge.get("target") in nodes]

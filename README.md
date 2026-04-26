@@ -73,8 +73,13 @@ None of those connections require manual digging — they're in the graph.
 | FARA (DOJ) | Foreign agent registrations, foreign principals | Bulk CSV |
 | USASpending.gov | Federal contract and grant awards | Public API |
 | ProPublica 990 | IRS Form 990 dark-money nonprofits | Public API |
+| **SEC EDGAR** | Company CIK, SIC code, tickers, 10-K/10-Q metadata, XBRL financials | Public API |
+| **IRS 8871/8872** | 527 political organization registrations, contributions, expenditures | Public bulk CSV |
 
 OpenSecrets data is loaded from a local export (`opensecrets/`) and is not included in the repository.
+
+SEC EDGAR requires a `SEC_USER_AGENT` header (format: `AppName/1.0 (contact@email.com)`), set in `backend/.env`.  
+IRS 8871/8872 bulk data requires no authentication.
 
 ---
 
@@ -82,33 +87,40 @@ OpenSecrets data is loaded from a local export (`opensecrets/`) and is not inclu
 
 ### Node types
 
-| Type | Count | Key fields |
-|---|---|---|
-| `pac` | 19,419 | fec_id, committee_type, total_raised, total_spent |
-| `organization` | 4,984 | industry, disclosure_score, dark_money, is_llc |
-| `bill` | 3,026 | number, title, status, policy_area, congress session |
-| `disclosure` | 1,550 | year, filing type, PDF link |
-| `representative` | 787 | party, state, chamber, committee memberships |
-| `lobbyist` | 470 | firm, LDA registration, active status |
-| `shell_corp` | 141 | ownership chain depth, LLC density score |
-| `donor` | 13 | employer, occupation, contribution metadata |
+| Type | Key fields |
+|---|---|
+| `pac` | fec_id, committee_type, total_raised, total_spent |
+| `organization` | industry, disclosure_score, dark_money, is_llc, cik, ticker, sic_code, is_527 |
+| `bill` | number, title, status, policy_area, congress session |
+| `disclosure` | year, filing type, PDF link |
+| `representative` | party, state, chamber, committee memberships |
+| `lobbyist` | firm, LDA registration, FARA registration, active status |
+| `shell_corp` | ownership chain depth, LLC density score |
+| `donor` | employer, occupation, contribution metadata |
+| `foreign_principal` | country, entity_type, registration_number |
+| `contract` | recipient_name, amount, agency, NAICS code, award_id, recipient_uei |
+
+Organization nodes are now enriched from multiple sources: LDA client name, FEC connected org,
+IRS 990 (EIN, NTEE code, revenue), SEC EDGAR (CIK, ticker, SIC, financials), and IRS 527 (is_527 flag).
 
 ### Edge types
 
-| Edge | Count | Carries |
-|---|---|---|
-| `DONATED_TO` | 70,847 | amount, date, cycle, FEC transaction ID |
-| `AFFILIATED_WITH` | 12,561 | relationship type, ownership % |
-| `BACKS_BILL` | 9,668 | issue area, confidence score |
-| `TARGETS` | 6,393 | issue area, filing date |
-| `VOTED_FOR` | 3,160 | date, roll call ID |
-| `INFLUENCES_BILL` | 2,881 | confidence score, issue area |
-| `VOTED_AGAINST` | 1,787 | date, roll call ID |
-| `HAS_DISCLOSURE` | 1,550 | year, URL |
-| `LOBBIED_FOR` | 1,412 | amount, issue area, filing date |
-| `PAID_TO_LOBBY` | 1,412 | amount, filing date, traceability flag |
-| `WON_CONTRACT` | — | amount, agency, NAICS code, award ID |
-| `REPRESENTS` | — | FARA registration date, foreign principal |
+| Edge | Carries |
+|---|---|
+| `DONATED_TO` | amount, date, cycle, FEC/IRS transaction ID, **provenance** |
+| `AFFILIATED_WITH` | relationship type, connected org name, **provenance** |
+| `BACKS_BILL` | issue area, confidence score, **provenance** |
+| `TARGETS` | issue area, filing date, **provenance** |
+| `VOTED_FOR` | date, roll call ID |
+| `INFLUENCES_BILL` | confidence score, issue area, **provenance** |
+| `VOTED_AGAINST` | date, roll call ID |
+| `HAS_DISCLOSURE` | year, URL |
+| `LOBBIED_FOR` | amount, issue area, filing date, **provenance** |
+| `PAID_TO_LOBBY` | amount, filing date, traceability flag, **provenance** |
+| `WON_CONTRACT` | amount, agency, NAICS code, award ID, recipient_uei, match_confidence |
+| `REPRESENTS` | FARA registration date, foreign principal country |
+
+All edges carry a `provenance` field: `direct_disclosure` | `probable_match` | `connected_org` | `inferred_influence` | `sec_filing`.
 
 ---
 
@@ -219,18 +231,26 @@ On Windows, `launcher.pyw` starts both processes in a single GUI with a log view
 
 ## Data Pipeline
 
-Run ingestion (takes 10–30 minutes depending on scope):
+Run ingestion (takes 15–45 minutes depending on scope and network):
 
 ```bash
 cd data
 
 # Full run
-python pipeline.py --congress=119 --fec-cycle=2026 --fec-committees=100 --votes-per-member=50
+python pipeline.py --congress=119 --fec-cycle=2026 --fec-committees=200 --votes-per-member=50
 
-# Supplementary sources (can run independently after a full run)
+# Full run, skip slow XBRL financial data in SEC pass
+python pipeline.py --no-sec-financials
+
+# Individual sources (run standalone after a full core pass)
 python pipeline.py --fara-only
 python pipeline.py --usaspending-only
 python pipeline.py --irs990-only
+python pipeline.py --sec-edgar-only
+python pipeline.py --irs527-only
+
+# Skip heavy enrichment entirely
+python pipeline.py --no-enrichment
 ```
 
 Build the graph artifact:

@@ -16,6 +16,10 @@ ROOT = Path(__file__).resolve().parent
 BACKEND_DIR = ROOT / "backend"
 FRONTEND_DIR = ROOT / "frontend"
 PYTHON = sys.executable
+POSTGRES_EXE = Path("C:/Program Files/PostgreSQL/16/bin/postgres.exe")
+POSTGRES_DATA = ROOT / ".postgres" / "live"
+POSTGRES_PORT = 5440
+POSTGRES_STARTUP_TIMEOUT_SECONDS = 90
 
 BACKEND_PORT = 8081
 FRONTEND_PORT = 5173
@@ -47,7 +51,9 @@ class LobbyTraceLauncher(tk.Tk):
 
         self._backend_proc = None
         self._frontend_proc = None
+        self._postgres_proc = None
         self._running = True
+        self._postgres_ready = threading.Event()
 
         self._build_ui()
         self._kill_ports()
@@ -233,6 +239,25 @@ class LobbyTraceLauncher(tk.Tk):
         self._backend_proc = proc
         self._stream_output(proc, self._log_backend, "backend")
 
+    def _start_postgres(self):
+        if not POSTGRES_EXE.exists():
+            self._append_log(self._log_backend, f"PostgreSQL executable not found: {POSTGRES_EXE}\n", "err")
+            return
+        if not POSTGRES_DATA.exists():
+            self._append_log(self._log_backend, f"PostgreSQL data directory not found: {POSTGRES_DATA}\n", "err")
+            return
+
+        proc = subprocess.Popen(
+            [str(POSTGRES_EXE), "-D", str(POSTGRES_DATA), "-p", str(POSTGRES_PORT)],
+            cwd=str(ROOT),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        self._postgres_proc = proc
+        self._stream_output(proc, self._log_backend, "postgres")
+
     def _start_frontend(self):
         node_path = self._find_node()
         npm = str(node_path / "npm.cmd") if node_path else "npm"
@@ -273,17 +298,27 @@ class LobbyTraceLauncher(tk.Tk):
                 elif any(word in lower for word in ("info:", "http", "get ", "post ")):
                     tag = "info"
                 self._append_log(widget, f"{line}\n", tag)
-                if label == "backend":
+                if label == "postgres":
+                    self._check_postgres_ready(line)
+                elif label == "backend":
                     self._check_backend_ready(line)
                 elif label == "frontend":
                     self._check_frontend_ready(line)
             if self._running:
-                dot = self._backend_dot if label == "backend" else self._frontend_dot
-                state = self._backend_state if label == "backend" else self._frontend_state
-                self.after(0, lambda: dot.configure(fg=RED))
-                self.after(0, lambda: state.configure(text="Stopped", fg=RED))
+                if label == "postgres":
+                    self.after(0, lambda: self._append_log(self._log_backend, "PostgreSQL process stopped\n", "err"))
+                else:
+                    dot = self._backend_dot if label == "backend" else self._frontend_dot
+                    state = self._backend_state if label == "backend" else self._frontend_state
+                    self.after(0, lambda: dot.configure(fg=RED))
+                    self.after(0, lambda: state.configure(text="Stopped", fg=RED))
 
         threading.Thread(target=_read, daemon=True).start()
+
+    def _check_postgres_ready(self, line):
+        if "ready to accept connections" in line.lower():
+            self._postgres_ready.set()
+            self.after(0, lambda: self._append_log(self._log_backend, f"PostgreSQL ready on port {POSTGRES_PORT}\n", "ok"))
 
     def _check_backend_ready(self, line):
         if "application startup complete" in line.lower() or "uvicorn running" in line.lower():
@@ -315,8 +350,21 @@ class LobbyTraceLauncher(tk.Tk):
         self._frontend_dot.configure(fg=YELLOW)
         self._backend_state.configure(text="Starting...", fg=MUTED)
         self._frontend_state.configure(text="Waiting for backend...", fg=MUTED)
-        threading.Thread(target=self._start_backend, daemon=True).start()
-        threading.Thread(target=lambda: (time.sleep(3), self._start_frontend()), daemon=True).start()
+        self._postgres_ready.clear()
+        threading.Thread(target=self._start_stack, daemon=True).start()
+
+    def _start_stack(self):
+        self._start_postgres()
+        ready = self._postgres_ready.wait(timeout=POSTGRES_STARTUP_TIMEOUT_SECONDS)
+        if not ready:
+            self._append_log(
+                self._log_backend,
+                f"PostgreSQL was not ready after {POSTGRES_STARTUP_TIMEOUT_SECONDS}s; starting backend anyway.\n",
+                "err",
+            )
+        self._start_backend()
+        time.sleep(3)
+        self._start_frontend()
 
     def _restart_all(self):
         self._set_status("Restarting...")
@@ -329,7 +377,7 @@ class LobbyTraceLauncher(tk.Tk):
         threading.Thread(target=self._do_restart, daemon=True).start()
 
     def _do_restart(self):
-        for proc in (self._backend_proc, self._frontend_proc):
+        for proc in (self._backend_proc, self._frontend_proc, self._postgres_proc):
             if proc and proc.poll() is None:
                 try:
                     proc.terminate()
@@ -341,6 +389,7 @@ class LobbyTraceLauncher(tk.Tk):
                         pass
         self._backend_proc = None
         self._frontend_proc = None
+        self._postgres_proc = None
         time.sleep(0.5)
         self._kill_ports()
         self.after(0, self._start_all)
@@ -429,7 +478,7 @@ class LobbyTraceLauncher(tk.Tk):
 
     def _on_close(self):
         self._running = False
-        for proc in (self._backend_proc, self._frontend_proc):
+        for proc in (self._backend_proc, self._frontend_proc, self._postgres_proc):
             if proc and proc.poll() is None:
                 try:
                     proc.terminate()
