@@ -2148,6 +2148,52 @@ button {
   gap: 5px;
 }
 
+.vote-fold {
+  margin-bottom: 4px;
+}
+.vote-fold__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 10px;
+  background: rgba(13, 23, 42, 0.6);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  text-align: left;
+  transition: background 150ms;
+}
+.vote-fold__head:hover {
+  background: rgba(20, 34, 60, 0.9);
+}
+.vote-fold__label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  flex: 1;
+}
+.vote-fold__count {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  background: rgba(255,255,255,0.06);
+  padding: 1px 6px;
+  border-radius: 10px;
+}
+.vote-fold__chevron {
+  font-size: 0.6rem;
+  color: var(--text-muted);
+}
+.vote-fold__body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 0 4px 10px;
+  border-left: 2px solid var(--border);
+  margin-left: 8px;
+}
+
 .rep-conn-row {
   display: flex;
   align-items: center;

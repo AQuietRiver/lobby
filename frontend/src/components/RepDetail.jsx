@@ -43,6 +43,11 @@ function edgeDate(edge) {
   return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
 }
 
+function isPlaceholder(node) {
+  const label = (node?.label || node?.name || '').trim().toUpperCase()
+  return !label || label === 'NONE'
+}
+
 export default function RepDetail({ node, nodes, edges, onClose, onNavigateTo, onStartTrace }) {
   const [expandedSections, setExpandedSections] = useState({})
   const [detailView, setDetailView] = useState('timeline')
@@ -354,23 +359,64 @@ export default function RepDetail({ node, nodes, edges, onClose, onNavigateTo, o
 
       {detailView === 'sections' && connections.votes.length > 0 && (
         <Section title={isBill ? 'Votes cast on this bill' : 'Recent votes'}>
-          {connections.votes.slice(0, 12).map((v, i) => {
-            const other = v.bill
-            const party = isBill ? (other.party || other.data?.party) : null
-            const partyColor = party === 'R' ? '#ef4444' : party === 'D' ? '#3b82f6' : '#6b7280'
-            return (
-              <ConnectionRow
-                key={i}
-                label={other.label || other.name || other.id}
-                party={isBill ? party : null}
-                partyColor={partyColor}
-                sub={edgeDate(v.edge) || ''}
-                badge={v.stance === 'VOTED_FOR' ? 'For' : v.stance === 'VOTED_AGAINST' ? 'Against' : 'Abstained'}
-                badgeColor={v.stance === 'VOTED_FOR' ? '#22c55e' : v.stance === 'VOTED_AGAINST' ? '#ef4444' : '#6b7280'}
-                onClick={() => onNavigateTo?.(other)}
-              />
-            )
-          })}
+          {isBill ? (
+            // Bill view: group voters by party
+            (() => {
+              const byParty = {}
+              connections.votes.forEach(v => {
+                const p = v.bill.party || v.bill.data?.party || '?'
+                if (!byParty[p]) byParty[p] = []
+                byParty[p].push(v)
+              })
+              return ['D', 'R', 'I', '?']
+                .filter(p => byParty[p]?.length)
+                .map(p => {
+                  const partyLabel = p === 'D' ? 'Democrats' : p === 'R' ? 'Republicans' : p === 'I' ? 'Independents' : 'Other'
+                  const color = PARTY_COLOR[p] || PARTY_COLOR.default
+                  return (
+                    <VoteFold key={p} label={partyLabel} color={color} count={byParty[p].length}>
+                      {byParty[p].map((v, i) => (
+                        <ConnectionRow
+                          key={i}
+                          label={v.bill.label || v.bill.name || v.bill.id}
+                          sub={edgeDate(v.edge) || ''}
+                          badge={v.stance === 'VOTED_FOR' ? 'For' : v.stance === 'VOTED_AGAINST' ? 'Against' : 'Abstained'}
+                          badgeColor={v.stance === 'VOTED_FOR' ? '#22c55e' : v.stance === 'VOTED_AGAINST' ? '#ef4444' : '#6b7280'}
+                          onClick={() => onNavigateTo?.(v.bill)}
+                        />
+                      ))}
+                    </VoteFold>
+                  )
+                })
+            })()
+          ) : (
+            // Rep view: group by stance
+            (() => {
+              const byStance = { VOTED_FOR: [], VOTED_AGAINST: [], ABSTAINED: [] }
+              connections.votes.forEach(v => {
+                const bucket = byStance[v.stance] || byStance.ABSTAINED
+                bucket.push(v)
+              })
+              return [
+                { key: 'VOTED_FOR',     label: 'Voted For',  color: '#22c55e' },
+                { key: 'VOTED_AGAINST', label: 'Voted Against', color: '#ef4444' },
+                { key: 'ABSTAINED',     label: 'Abstained',  color: '#6b7280' },
+              ]
+                .filter(s => byStance[s.key]?.length)
+                .map(({ key, label, color }) => (
+                  <VoteFold key={key} label={label} color={color} count={byStance[key].length}>
+                    {byStance[key].map((v, i) => (
+                      <ConnectionRow
+                        key={i}
+                        label={v.bill.label || v.bill.name || v.bill.id}
+                        sub={v.bill.policy_area || v.bill.data?.policy_area || ''}
+                        onClick={() => onNavigateTo?.(v.bill)}
+                      />
+                    ))}
+                  </VoteFold>
+                ))
+            })()
+          )}
         </Section>
       )}
 
@@ -435,7 +481,7 @@ export default function RepDetail({ node, nodes, edges, onClose, onNavigateTo, o
           onToggle={toggleSection}
           total={connections.donors.length}
         >
-          {sliceItems(connections.donors, !!expandedSections.donors, 8).map((d, i) => (
+          {sliceItems(connections.donors.filter(d => !isPlaceholder(d.donor)), !!expandedSections.donors, 8).map((d, i) => (
             <ConnectionRow
               key={i}
               label={d.donor.label || d.donor.name || d.donor.id}
@@ -457,7 +503,7 @@ export default function RepDetail({ node, nodes, edges, onClose, onNavigateTo, o
           onToggle={toggleSection}
           total={connections.recipients.length}
         >
-          {sliceItems(connections.recipients, !!expandedSections.recipients, 8).map((r, i) => (
+          {sliceItems(connections.recipients.filter(r => !isPlaceholder(r.recipient)), !!expandedSections.recipients, 8).map((r, i) => (
             <ConnectionRow
               key={i}
               label={r.recipient.label || r.recipient.name || r.recipient.id}
@@ -598,7 +644,7 @@ export default function RepDetail({ node, nodes, edges, onClose, onNavigateTo, o
           onToggle={toggleSection}
           total={connections.related.length}
         >
-          {sliceItems(connections.related, !!expandedSections.related, 6).map((r, i) => (
+          {sliceItems(connections.related.filter(r => !isPlaceholder(r.other)), !!expandedSections.related, 6).map((r, i) => (
             <ConnectionRow
               key={i}
               label={r.other.label || r.other.name || r.other.id}
@@ -644,6 +690,20 @@ function Section({ title, children, sectionKey, expanded, onToggle, total }) {
         )}
       </div>
       <div className="rep-section-list">{children}</div>
+    </div>
+  )
+}
+
+function VoteFold({ label, color, count, children }) {
+  const [open, setOpen] = useState(count <= 4)
+  return (
+    <div className="vote-fold">
+      <button className="vote-fold__head" onClick={() => setOpen(o => !o)}>
+        <span className="vote-fold__label" style={{ color }}>{label}</span>
+        <span className="vote-fold__count">{count}</span>
+        <span className="vote-fold__chevron">{open ? '▲' : '▼'}</span>
+      </button>
+      {open && <div className="vote-fold__body">{children}</div>}
     </div>
   )
 }
