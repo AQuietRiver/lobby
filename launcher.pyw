@@ -10,7 +10,6 @@ import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import scrolledtext, ttk
-import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parent
@@ -21,16 +20,20 @@ PYTHON = sys.executable
 BACKEND_PORT = 8081
 FRONTEND_PORT = 5173
 
-BG = "#0d1117"
-PANEL = "#161b22"
-BORDER = "#30363d"
-TEXT = "#e6edf3"
-MUTED = "#8b949e"
-GREEN = "#3fb950"
-RED = "#f85149"
-YELLOW = "#d29922"
-BLUE = "#58a6ff"
-ACCENT = "#1f6feb"
+BG = "#07101d"
+PANEL = "#0d1728"
+PANEL_SOFT = "#111f35"
+PANEL_DEEP = "#050b17"
+BORDER = "#254061"
+TEXT = "#e5eef9"
+MUTED = "#8aa0bd"
+GREEN = "#22c55e"
+RED = "#ef4444"
+YELLOW = "#f59e0b"
+BLUE = "#6ea8fe"
+TEAL = "#2dd4bf"
+ORANGE = "#fb923c"
+ACCENT = "#3b82f6"
 
 
 class LobbyTraceLauncher(tk.Tk):
@@ -39,8 +42,8 @@ class LobbyTraceLauncher(tk.Tk):
         self.title("LobbyTrace Launcher")
         self.configure(bg=BG)
         self.resizable(True, True)
-        self.geometry("820x600")
-        self.minsize(640, 480)
+        self.geometry("980x680")
+        self.minsize(780, 560)
 
         self._backend_proc = None
         self._frontend_proc = None
@@ -52,48 +55,81 @@ class LobbyTraceLauncher(tk.Tk):
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
     def _build_ui(self):
-        header = tk.Frame(self, bg=PANEL, pady=10)
-        header.pack(fill="x")
-        tk.Label(header, text="LobbyTrace", font=("Segoe UI", 18, "bold"), bg=PANEL, fg=TEXT).pack(side="left", padx=18)
-        tk.Label(header, text="Political Influence Tracker", font=("Segoe UI", 10), bg=PANEL, fg=MUTED).pack(side="left")
+        shell = tk.Frame(self, bg=BG)
+        shell.pack(fill="both", expand=True, padx=18, pady=16)
 
-        status_frame = tk.Frame(self, bg=PANEL, pady=6)
-        status_frame.pack(fill="x")
-        tk.Frame(status_frame, bg=BORDER, height=1).pack(fill="x")
+        header = tk.Frame(shell, bg=BG)
+        header.pack(fill="x", pady=(0, 14))
 
-        inner = tk.Frame(status_frame, bg=PANEL)
-        inner.pack(fill="x", padx=12, pady=6)
+        title_block = tk.Frame(header, bg=BG)
+        title_block.pack(side="left", fill="x", expand=True)
+        tk.Label(title_block, text="LobbyTrace", font=("Segoe UI", 26, "bold"), bg=BG, fg=TEXT).pack(anchor="w")
+        tk.Label(
+            title_block,
+            text="Political Influence Tracker",
+            font=("Segoe UI", 10, "bold"),
+            bg=BG,
+            fg=BLUE,
+        ).pack(anchor="w", pady=(1, 0))
 
-        self._backend_dot = tk.Label(inner, text="●", font=("Segoe UI", 14), bg=PANEL, fg=YELLOW)
-        self._backend_dot.pack(side="left")
-        tk.Label(inner, text="Backend ", font=("Segoe UI", 9), bg=PANEL, fg=MUTED).pack(side="left")
+        self._status_label = tk.Label(
+            header,
+            text="Starting services...",
+            font=("Segoe UI", 10, "italic"),
+            bg=BG,
+            fg=MUTED,
+        )
+        self._status_label.pack(side="right", padx=(12, 0))
 
-        tk.Label(inner, text="  ", bg=PANEL).pack(side="left")
+        hero = tk.Frame(shell, bg=PANEL, highlightbackground=BORDER, highlightthickness=1)
+        hero.pack(fill="x", pady=(0, 12))
 
-        self._frontend_dot = tk.Label(inner, text="●", font=("Segoe UI", 14), bg=PANEL, fg=YELLOW)
-        self._frontend_dot.pack(side="left")
-        tk.Label(inner, text="Frontend ", font=("Segoe UI", 9), bg=PANEL, fg=MUTED).pack(side="left")
+        hero_left = tk.Frame(hero, bg=PANEL)
+        hero_left.pack(side="left", fill="both", expand=True, padx=16, pady=14)
+        tk.Label(hero_left, text="Local graph stack", font=("Segoe UI", 14, "bold"), bg=PANEL, fg=TEXT).pack(anchor="w")
+        tk.Label(
+            hero_left,
+            text=f"Frontend http://localhost:{FRONTEND_PORT}    Backend http://localhost:{BACKEND_PORT}",
+            font=("Segoe UI", 9),
+            bg=PANEL,
+            fg=MUTED,
+        ).pack(anchor="w", pady=(4, 0))
 
-        self._status_label = tk.Label(inner, text="Starting...", font=("Segoe UI", 9, "italic"), bg=PANEL, fg=MUTED)
-        self._status_label.pack(side="left", padx=(18, 0))
-
-        btn_frame = tk.Frame(self, bg=BG, pady=8)
-        btn_frame.pack(fill="x", padx=12)
-
-        self._btn_open = self._make_btn(btn_frame, "Open Browser", self._open_browser, ACCENT)
+        action_bar = tk.Frame(hero, bg=PANEL)
+        action_bar.pack(side="right", padx=16, pady=14)
+        self._btn_open = self._make_btn(action_bar, "Open App", self._open_browser, ACCENT)
         self._btn_open.pack(side="left", padx=(0, 8))
-
-        self._btn_restart = self._make_btn(btn_frame, "Restart", self._restart_all, BORDER)
+        self._btn_restart = self._make_btn(action_bar, "Restart", self._restart_all, PANEL_SOFT)
         self._btn_restart.pack(side="left", padx=(0, 8))
+        self._btn_refresh_data = self._make_btn(action_bar, "Refresh Data", self._refresh_data, GREEN)
+        self._btn_refresh_data.pack(side="left")
 
-        self._btn_refresh_data = self._make_btn(btn_frame, "Refresh Data", self._refresh_data, "#2ea043")
-        self._btn_refresh_data.pack(side="left", padx=(0, 8))
+        status_grid = tk.Frame(shell, bg=BG)
+        status_grid.pack(fill="x", pady=(0, 12))
+        self._backend_dot, self._backend_state = self._make_status_card(
+            status_grid,
+            "Backend API",
+            f"FastAPI on port {BACKEND_PORT}",
+            BLUE,
+        )
+        self._frontend_dot, self._frontend_state = self._make_status_card(
+            status_grid,
+            "Frontend",
+            f"Vite on port {FRONTEND_PORT}",
+            TEAL,
+        )
+        self._refresh_dot, self._refresh_state = self._make_status_card(
+            status_grid,
+            "Data Refresh",
+            "Idle",
+            ORANGE,
+        )
 
-        self._refresh_status = tk.Label(btn_frame, text="", font=("Segoe UI", 9, "italic"), bg=BG, fg=MUTED)
-        self._refresh_status.pack(side="left", padx=(8, 0))
+        self._refresh_status = tk.Label(shell, text="", font=("Segoe UI", 9, "italic"), bg=BG, fg=MUTED)
+        self._refresh_status.pack(fill="x", pady=(0, 8))
 
-        notebook = ttk.Notebook(self)
-        notebook.pack(fill="both", expand=True, padx=12, pady=(4, 12))
+        notebook = ttk.Notebook(shell)
+        notebook.pack(fill="both", expand=True)
 
         self._log_backend = self._make_log_tab(notebook, "Backend")
         self._log_frontend = self._make_log_tab(notebook, "Frontend")
@@ -101,8 +137,33 @@ class LobbyTraceLauncher(tk.Tk):
         style = ttk.Style()
         style.theme_use("default")
         style.configure("TNotebook", background=BG, borderwidth=0)
-        style.configure("TNotebook.Tab", background=PANEL, foreground=MUTED, padding=[12, 4], font=("Segoe UI", 9))
-        style.map("TNotebook.Tab", background=[("selected", BG)], foreground=[("selected", TEXT)])
+        style.configure(
+            "TNotebook.Tab",
+            background=PANEL_SOFT,
+            foreground=MUTED,
+            padding=[14, 7],
+            font=("Segoe UI", 9, "bold"),
+        )
+        style.map("TNotebook.Tab", background=[("selected", PANEL)], foreground=[("selected", TEXT)])
+
+    def _make_status_card(self, parent, title, subtitle, accent):
+        card = tk.Frame(parent, bg=PANEL, highlightbackground=BORDER, highlightthickness=1)
+        card.pack(side="left", fill="x", expand=True, padx=(0, 10))
+
+        inner = tk.Frame(card, bg=PANEL)
+        inner.pack(fill="x", padx=14, pady=12)
+
+        dot = tk.Label(inner, text="*", font=("Segoe UI", 15, "bold"), bg=PANEL, fg=YELLOW)
+        dot.pack(side="left", padx=(0, 10))
+
+        copy = tk.Frame(inner, bg=PANEL)
+        copy.pack(side="left", fill="x", expand=True)
+        tk.Label(copy, text=title, font=("Segoe UI", 11, "bold"), bg=PANEL, fg=TEXT).pack(anchor="w")
+        state = tk.Label(copy, text=subtitle, font=("Segoe UI", 9), bg=PANEL, fg=MUTED)
+        state.pack(anchor="w", pady=(2, 0))
+
+        tk.Frame(card, bg=accent, height=2).pack(fill="x", side="bottom")
+        return dot, state
 
     def _make_btn(self, parent, text, cmd, color):
         return tk.Button(
@@ -114,19 +175,19 @@ class LobbyTraceLauncher(tk.Tk):
             activebackground=color,
             activeforeground=TEXT,
             relief="flat",
-            font=("Segoe UI", 9),
-            padx=14,
-            pady=5,
+            font=("Segoe UI", 9, "bold"),
+            padx=16,
+            pady=8,
             cursor="hand2",
             bd=0,
         )
 
     def _make_log_tab(self, notebook, title):
-        frame = tk.Frame(notebook, bg=BG)
+        frame = tk.Frame(notebook, bg=PANEL)
         notebook.add(frame, text=title)
         widget = scrolledtext.ScrolledText(
             frame,
-            bg="#010409",
+            bg=PANEL_DEEP,
             fg=TEXT,
             insertbackground=TEXT,
             font=("Consolas", 9),
@@ -135,7 +196,7 @@ class LobbyTraceLauncher(tk.Tk):
             state="disabled",
             wrap="word",
         )
-        widget.pack(fill="both", expand=True, padx=2, pady=2)
+        widget.pack(fill="both", expand=True, padx=1, pady=1)
         widget.tag_config("err", foreground=RED)
         widget.tag_config("ok", foreground=GREEN)
         widget.tag_config("info", foreground=BLUE)
@@ -218,18 +279,22 @@ class LobbyTraceLauncher(tk.Tk):
                     self._check_frontend_ready(line)
             if self._running:
                 dot = self._backend_dot if label == "backend" else self._frontend_dot
+                state = self._backend_state if label == "backend" else self._frontend_state
                 self.after(0, lambda: dot.configure(fg=RED))
+                self.after(0, lambda: state.configure(text="Stopped", fg=RED))
 
         threading.Thread(target=_read, daemon=True).start()
 
     def _check_backend_ready(self, line):
         if "application startup complete" in line.lower() or "uvicorn running" in line.lower():
             self.after(0, lambda: self._backend_dot.configure(fg=GREEN))
+            self.after(0, lambda: self._backend_state.configure(text=f"Ready on port {BACKEND_PORT}", fg=GREEN))
             self.after(0, lambda: self._set_status(f"Backend ready on {BACKEND_PORT}"))
 
     def _check_frontend_ready(self, line):
         if "local:" in line.lower() and str(FRONTEND_PORT) in line:
             self.after(0, lambda: self._frontend_dot.configure(fg=GREEN))
+            self.after(0, lambda: self._frontend_state.configure(text=f"Ready on port {FRONTEND_PORT}", fg=GREEN))
             self.after(0, lambda: self._set_status(f"Ready - http://localhost:{FRONTEND_PORT}"))
 
     def _append_log(self, widget, text, tag=""):
@@ -248,6 +313,8 @@ class LobbyTraceLauncher(tk.Tk):
         self._set_status("Starting backend...")
         self._backend_dot.configure(fg=YELLOW)
         self._frontend_dot.configure(fg=YELLOW)
+        self._backend_state.configure(text="Starting...", fg=MUTED)
+        self._frontend_state.configure(text="Waiting for backend...", fg=MUTED)
         threading.Thread(target=self._start_backend, daemon=True).start()
         threading.Thread(target=lambda: (time.sleep(3), self._start_frontend()), daemon=True).start()
 
@@ -255,6 +322,8 @@ class LobbyTraceLauncher(tk.Tk):
         self._set_status("Restarting...")
         self._backend_dot.configure(fg=YELLOW)
         self._frontend_dot.configure(fg=YELLOW)
+        self._backend_state.configure(text="Restarting...", fg=MUTED)
+        self._frontend_state.configure(text="Restarting...", fg=MUTED)
         self._append_log(self._log_backend, "\n-- Restarting --\n", "info")
         self._append_log(self._log_frontend, "\n-- Restarting --\n", "info")
         threading.Thread(target=self._do_restart, daemon=True).start()
@@ -282,6 +351,8 @@ class LobbyTraceLauncher(tk.Tk):
         webbrowser.open(f"http://localhost:{FRONTEND_PORT}")
 
     def _refresh_data(self):
+        self._refresh_dot.configure(fg=YELLOW)
+        self._refresh_state.configure(text="Running...", fg=YELLOW)
         self._refresh_status.configure(text="Refreshing data...", fg=YELLOW)
         self._btn_refresh_data.configure(state="disabled")
         threading.Thread(target=self._do_refresh_data, daemon=True).start()
@@ -317,6 +388,8 @@ class LobbyTraceLauncher(tk.Tk):
             self.after(0, lambda: self._refresh_status.configure(text=f"Data refresh {msg}", fg=GREEN))
             self._poll_refresh_status()
         except Exception as exc:
+            self.after(0, lambda: self._refresh_dot.configure(fg=RED))
+            self.after(0, lambda: self._refresh_state.configure(text="Failed", fg=RED))
             self.after(0, lambda: self._refresh_status.configure(text=f"Refresh failed: {exc}", fg=RED))
             self.after(0, lambda: self._btn_refresh_data.configure(state="normal"))
 
@@ -340,12 +413,16 @@ class LobbyTraceLauncher(tk.Tk):
                         elapsed = body.get("elapsed_seconds", "?")
                         msg = f"Done ({status}) - {stats.get('nodes', 0)} nodes, {stats.get('edges', 0)} edges in {elapsed}s"
                         color = GREEN if status == "ok" else RED
+                        state = "Complete" if status == "ok" else "Needs attention"
                         self.after(0, lambda m=msg, c=color: self._refresh_status.configure(text=m, fg=c))
+                        self.after(0, lambda c=color: self._refresh_dot.configure(fg=c))
+                        self.after(0, lambda s=state, c=color: self._refresh_state.configure(text=s, fg=c))
                         self.after(0, lambda: self._btn_refresh_data.configure(state="normal"))
                         return
                     self.after(0, lambda: self._refresh_status.configure(text="Refreshing data (running)...", fg=YELLOW))
                 except Exception:
                     pass
+            self.after(0, lambda: self._refresh_state.configure(text="Timed out", fg=YELLOW))
             self.after(0, lambda: self._btn_refresh_data.configure(state="normal"))
 
         threading.Thread(target=_poll, daemon=True).start()

@@ -131,19 +131,19 @@ export default function NetworkGraph({
         d3.forceLink(simEdges)
           .id((node) => node.id)
           .distance((edge) => {
-            if (isWeb) return 160
-            if (edge.type === 'OWNS' || edge.type === 'AFFILIATED_WITH') return 88
-            if (edge.type === 'VOTED_ON') return 168
-            if (edge.type === 'HAS_DISCLOSURE' || edge.type === 'HAS_REPORT') return 106
-            return 126
+            if (isWeb) return 220
+            if (edge.type === 'OWNS' || edge.type === 'AFFILIATED_WITH') return 132
+            if (edge.type === 'VOTED_ON') return 210
+            if (edge.type === 'HAS_DISCLOSURE' || edge.type === 'HAS_REPORT') return 156
+            return 176
           })
-          .strength((edge) => (edge.type === 'OWNS' ? 0.5 : 0.32))
+          .strength((edge) => (edge.type === 'OWNS' ? 0.44 : 0.24))
       )
-      .force('charge', d3.forceManyBody().strength(isWeb ? -520 : -240).distanceMax(isWeb ? 500 : 320))
+      .force('charge', d3.forceManyBody().strength(isWeb ? -760 : -360).distanceMax(isWeb ? 760 : 520))
       .force('center', d3.forceCenter(width / 2, height / 2))
-      .force('x', d3.forceX(width / 2).strength(isWeb ? 0.01 : 0.04))
-      .force('y', d3.forceY(height / 2).strength(isWeb ? 0.01 : 0.04))
-      .force('collision', d3.forceCollide().radius((node) => (NODE_RADIUS[node.type] || 12) + (isWeb ? 18 : 12)).iterations(2))
+      .force('x', d3.forceX(width / 2).strength(isWeb ? 0.008 : 0.03))
+      .force('y', d3.forceY(height / 2).strength(isWeb ? 0.008 : 0.03))
+      .force('collision', d3.forceCollide().radius((node) => (NODE_RADIUS[node.type] || 12) + (isWeb ? 28 : 18)).iterations(3))
 
     simRef.current = simulation
 
@@ -239,10 +239,12 @@ export default function NetworkGraph({
 
     nodeSelection.filter((node) => node.type === 'shell_corp' || node.is_llc || node.dark_money)
       .append('circle')
-      .attr('r', 4.5)
-      .attr('fill', '#f59e0b')
-      .attr('stroke', '#78350f')
-      .attr('stroke-width', 1.2)
+      .attr('class', 'shell-corp-ring')
+      .attr('r', (node) => (NODE_RADIUS[node.type] || 12) + 6)
+      .attr('fill', 'none')
+      .attr('stroke', '#f59e0b')
+      .attr('stroke-width', 2)
+      .attr('stroke-dasharray', '4 3')
 
     nodeSelection.filter((node) => node.type === 'representative' && node.has_financial_disclosures)
       .append('text')

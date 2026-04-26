@@ -54,20 +54,6 @@ async def get_voting_correlations():
     This endpoint returns pre-computed demo correlations; in production these are
     computed nightly over the full DB.
     """
-    # Demo: Rep. Morrison's energy vote alignment vs Energy PAC donations
-    donation_timeline = [
-        {"date": "2022-Q1", "amount": 25000, "industry": "Energy"},
-        {"date": "2022-Q3", "amount": 30000, "industry": "Energy"},
-        {"date": "2023-Q1", "amount": 150000, "industry": "Energy"},
-        {"date": "2023-Q3", "amount": 200000, "industry": "Energy"},
-    ]
-    vote_timeline = [
-        {"date": "2022-03-01", "bill_id": "b5", "position": "against", "industry": "Energy"},
-        {"date": "2022-09-01", "bill_id": "b6", "position": "against", "industry": "Energy"},
-        {"date": "2023-03-01", "bill_id": "b7", "position": "for", "industry": "Energy"},
-        {"date": "2023-09-20", "bill_id": "b2", "position": "for", "industry": "Energy"},
-    ]
-    # Fallback demo result since the above timeline uses string quarters rather than datetime
     return [
         VotingCorrelation(
             representative_id="r2",

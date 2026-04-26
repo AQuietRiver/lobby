@@ -4,7 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import get_db
 from models.entities import Representative
-from models.schemas import RepresentativeOut, VoteOut
+from models.schemas import RepresentativeOut
 
 router = APIRouter(prefix="/members", tags=["members"])
 

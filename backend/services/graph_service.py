@@ -549,8 +549,34 @@ def get_money_trail_details(donor_id: str, recipient_id: str, max_hops: int = 5)
 
 def _slice_full_graph(limit: int, offset: int) -> GraphResponse:
     node_ids = list(_graph.nodes)[offset: offset + limit]
-    subgraph = _graph.subgraph(node_ids).copy()
-    return _subgraph_to_response(subgraph)
+    node_id_set = set(node_ids)
+
+    nodes = [
+        GraphNode(
+            id=node_id,
+            type=attrs.get("type", "organization"),
+            label=attrs.get("label") or attrs.get("name") or node_id,
+            data={key: value for key, value in attrs.items() if key not in ("type", "label")},
+        )
+        for node_id, attrs in ((node_id, _graph.nodes[node_id]) for node_id in node_ids)
+    ]
+
+    edges: list[GraphEdge] = []
+    for source, target, attrs in _graph.edges(data=True):
+        if source not in node_id_set and target not in node_id_set:
+            continue
+        edge_id = attrs.get("id", f"{source}__{target}__{attrs.get('type', '')}")
+        amount = attrs.get("amount", 0) or 0
+        edges.append(GraphEdge(
+            id=edge_id,
+            source=source,
+            target=target,
+            type=attrs.get("type", "RELATED_TO"),
+            weight=_normalize_amount(float(amount)) if amount else 1.0,
+            data={key: value for key, value in attrs.items() if key not in ("id", "type")},
+        ))
+
+    return GraphResponse(nodes=nodes, edges=edges)
 
 
 def _focused_subgraph(seed_ids: list[str], max_nodes: int) -> nx.DiGraph:

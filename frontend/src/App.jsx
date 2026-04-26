@@ -1,25 +1,57 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import axios from 'axios'
-import FilterScreen from './components/FilterScreen.jsx'
+import FilterScreen, { matchesIndustry } from './components/FilterScreen.jsx'
 import FlowOverview from './components/FlowOverview.jsx'
 import Globe3D from './components/Globe3D.jsx'
 import NetworkGraph from './components/NetworkGraph.jsx'
 import RepDetail from './components/RepDetail.jsx'
 import SearchPanel from './components/SearchPanel.jsx'
+import TraceBar from './components/TraceBar.jsx'
 import { useSearch } from './hooks/useGraphData.js'
 
 const API_BASE = '/api'
 
-function buildCategoryGraph(allNodes, allEdges, filterFns) {
-  const seed = new Set(allNodes.filter((node) => filterFns.some((fn) => fn(node))).map((node) => node.id))
+function buildCategoryGraph(allNodes, allEdges, categories = [], industries = []) {
+  const filterFns = categories.map((category) => category.filter)
+  const nodeMap = new Map(allNodes.map((node) => [node.id, node]))
+  const hasEntityFilter = filterFns.length > 0
+  const hasIndustryFilter = industries.length > 0
+  const edgeMatchesIndustry = (edge) => {
+    if (!hasIndustryFilter) return true
+    const source = nodeMap.get(edge.source)
+    const target = nodeMap.get(edge.target)
+    const edgeText = [
+      edge.issue_area,
+      edge.description,
+      edge.details,
+      edge.purpose,
+      edge.source_dataset,
+    ].filter(Boolean).join(' ').toLowerCase()
+    return industries.some((industry) => {
+      if (source && matchesIndustry(source, industry)) return true
+      if (target && matchesIndustry(target, industry)) return true
+      return industry.terms.some((term) => edgeText.includes(term))
+    })
+  }
+
+  const seed = new Set(
+    allNodes
+      .filter((node) => {
+        const categoryMatch = !hasEntityFilter || filterFns.some((fn) => fn(node))
+        const industryMatch = !hasIndustryFilter || industries.some((industry) => matchesIndustry(node, industry))
+        return categoryMatch && industryMatch
+      })
+      .map((node) => node.id)
+  )
   const included = new Set(seed)
   allEdges.forEach((edge) => {
+    if (!edgeMatchesIndustry(edge)) return
     if (seed.has(edge.source)) included.add(edge.target)
     if (seed.has(edge.target)) included.add(edge.source)
   })
   return {
     nodes: allNodes.filter((node) => included.has(node.id)),
-    edges: allEdges.filter((edge) => included.has(edge.source) && included.has(edge.target)),
+    edges: allEdges.filter((edge) => included.has(edge.source) && included.has(edge.target) && edgeMatchesIndustry(edge)),
   }
 }
 
@@ -39,14 +71,18 @@ const EDGE_PRIORITY = {
   ABSTAINED: 1,
 }
 
-const MAX_WEB_NODES = 35
-const EDGE_FILTERS = [
-  { id: 'all', label: 'All', types: null },
-  { id: 'money', label: 'Money', types: ['DONATED_TO', 'PAID_TO_LOBBY'] },
-  { id: 'lobbying', label: 'Lobbying', types: ['LOBBIED_FOR', 'TARGETS', 'PAID_TO_LOBBY'] },
-  { id: 'bills', label: 'Bills', types: ['INFLUENCES_BILL', 'BACKS_BILL', 'HAS_REPORT'] },
-  { id: 'votes', label: 'Votes', types: ['VOTED_FOR', 'VOTED_AGAINST', 'ABSTAINED'] },
-]
+const MAX_WEB_NODES = 70
+const NODE_CAP = 60
+
+const CONTEXT_EDGE_TYPES = {
+  representative: new Set(['DONATED_TO', 'VOTED_FOR', 'VOTED_AGAINST', 'ABSTAINED', 'LOBBIED_FOR', 'PAID_TO_LOBBY']),
+  organization:   new Set(['DONATED_TO', 'PAID_TO_LOBBY', 'OWNS', 'AFFILIATED_WITH', 'INFLUENCES_BILL']),
+  shell_corp:     new Set(['DONATED_TO', 'OWNS', 'AFFILIATED_WITH', 'FILED_BY']),
+  pac:            new Set(['DONATED_TO', 'INFLUENCES_BILL', 'BACKS_BILL']),
+  bill:           new Set(['VOTED_FOR', 'VOTED_AGAINST', 'ABSTAINED', 'INFLUENCES_BILL', 'BACKS_BILL', 'LOBBIED_FOR']),
+  lobbyist:       new Set(['LOBBIED_FOR', 'PAID_TO_LOBBY', 'INFLUENCES_BILL']),
+  donor:          new Set(['DONATED_TO', 'INFLUENCES_BILL']),
+}
 
 function buildNodeNeighborhood(allNodes, allEdges, nodeId) {
   const directEdges = allEdges
@@ -64,6 +100,50 @@ function buildNodeNeighborhood(allNodes, allEdges, nodeId) {
     nodes: [...included].map((id) => nodeMap.get(id)).filter(Boolean),
     edges: allEdges.filter((edge) => included.has(edge.source) && included.has(edge.target)),
   }
+}
+
+function rankAndCap(nodes, edges, limit) {
+  if (nodes.length <= limit) return nodes
+
+  const stats = new Map()
+  nodes.forEach((n) => stats.set(n.id, { money: 0, weightedEdges: 0, mostRecent: 0 }))
+
+  edges.forEach((e) => {
+    const amount = Number(e.amount || 0)
+    const ts = Date.parse(e.date || e.filing_date || '') || 0
+    const weight = EDGE_PRIORITY[e.type] || 1
+    for (const id of [e.source, e.target]) {
+      const s = stats.get(id)
+      if (!s) continue
+      s.money += amount
+      s.weightedEdges += weight
+      if (ts > s.mostRecent) s.mostRecent = ts
+    }
+  })
+
+  let maxMoney = 1
+  let maxEdges = 1
+  let minTs = Infinity
+  let maxTs = 0
+  stats.forEach((s) => {
+    if (s.money > maxMoney) maxMoney = s.money
+    if (s.weightedEdges > maxEdges) maxEdges = s.weightedEdges
+    if (s.mostRecent > 0 && s.mostRecent < minTs) minTs = s.mostRecent
+    if (s.mostRecent > maxTs) maxTs = s.mostRecent
+  })
+  const tsRange = maxTs - (minTs === Infinity ? maxTs : minTs) || 1
+
+  return nodes
+    .map((n) => {
+      const s = stats.get(n.id) || {}
+      const moneyScore = Math.log1p(s.money || 0) / Math.log1p(maxMoney) * 50
+      const influence  = (s.weightedEdges || 0) / maxEdges * 30
+      const recency    = s.mostRecent ? ((s.mostRecent - (minTs === Infinity ? maxTs : minTs)) / tsRange) * 20 : 0
+      return { node: n, score: moneyScore + influence + recency }
+    })
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit)
+    .map((s) => s.node)
 }
 
 const NODE_COLORS = {
@@ -85,15 +165,20 @@ export default function App() {
   const [dataError, setDataError] = useState('')
   const [phase, setPhase] = useState('filter')
   const [exiting, setExiting] = useState(false)
-  const [activeCategories, setActiveCategories] = useState([])
+  const [activeScope, setActiveScope] = useState({ categories: [], industries: [] })
   const [focusNode, setFocusNode] = useState(null)
   const [detailNode, setDetailNode] = useState(null)
   const [selectedOverviewNode, setSelectedOverviewNode] = useState(null)
+  const [selectedOverviewEdge, setSelectedOverviewEdge] = useState(null)
   const [hoveredNode, setHoveredNode] = useState(null)
   const [mousePos, setMousePos] = useState({ x: 0, y: 0 })
   const [overviewMode, setOverviewMode] = useState('flow')
-  const [edgeFilter, setEdgeFilter] = useState('all')
+  const [overviewSearchText, setOverviewSearchText] = useState('')
   const [traceMode, setTraceMode] = useState(false)
+  const [traceSourceNode, setTraceSourceNode] = useState(null)
+  const [tracePath, setTracePath] = useState([])
+  const [traceTrails, setTraceTrails] = useState(null)
+  const [traceLoading, setTraceLoading] = useState(false)
   const loadedRef = useRef(false)
 
   useEffect(() => {
@@ -104,10 +189,12 @@ export default function App() {
 
     async function loadGraph() {
       try {
-        const pages = await Promise.all([
-          axios.get(`${API_BASE}/graph/full`, { params: { limit: PAGE_SIZE, offset: 0 } }),
-          axios.get(`${API_BASE}/graph/full`, { params: { limit: PAGE_SIZE, offset: PAGE_SIZE } }),
-        ])
+        const pages = []
+        for (let offset = 0; offset < 50000; offset += PAGE_SIZE) {
+          const page = await axios.get(`${API_BASE}/graph/full`, { params: { limit: PAGE_SIZE, offset } })
+          pages.push(page)
+          if ((page.data?.nodes || []).length < PAGE_SIZE) break
+        }
 
         const mergedNodes = []
         const mergedEdges = []
@@ -151,31 +238,49 @@ export default function App() {
     setMousePos({ x: event.clientX, y: event.clientY })
   }, [])
 
-  const { overviewNodes, overviewEdges } = useMemo(() => {
-    if (phase === 'filter' || !allNodes.length) return { overviewNodes: [], overviewEdges: [] }
-    if (phase === 'focus' && focusNode) {
-      const graph = buildNodeNeighborhood(allNodes, allEdges, focusNode.id)
-      return { overviewNodes: graph.nodes, overviewEdges: graph.edges }
-    }
-    if (!activeCategories.length) return { overviewNodes: [], overviewEdges: [] }
-    const graph = buildCategoryGraph(allNodes, allEdges, activeCategories.map((category) => category.filter))
-    return { overviewNodes: graph.nodes, overviewEdges: graph.edges }
-  }, [phase, activeCategories, focusNode, allNodes, allEdges])
+  // Step 1: full category-filtered or neighborhood graph (no cap)
+  const rawOverviewGraph = useMemo(() => {
+    if (phase === 'filter' || !allNodes.length) return { nodes: [], edges: [] }
+    if (phase === 'focus' && focusNode) return buildNodeNeighborhood(allNodes, allEdges, focusNode.id)
+    if (!activeScope.categories.length) return { nodes: [], edges: [] }
+    return buildCategoryGraph(allNodes, allEdges, activeScope.categories, activeScope.industries)
+  }, [phase, activeScope, focusNode, allNodes, allEdges])
 
-  const filteredOverviewEdges = useMemo(() => {
-    const activeFilter = EDGE_FILTERS.find((filter) => filter.id === edgeFilter)
-    if (!activeFilter || !activeFilter.types) return overviewEdges
-    const allowed = new Set(activeFilter.types)
+  // Step 2: for globe phase apply name filter + composite ranking + cap
+  const { overviewNodes, overviewEdges, totalOverviewCount } = useMemo(() => {
+    const { nodes: rawNodes, edges: rawEdges } = rawOverviewGraph
+    if (phase !== 'globe') {
+      return { overviewNodes: rawNodes, overviewEdges: rawEdges, totalOverviewCount: rawNodes.length }
+    }
+    const text = overviewSearchText.toLowerCase().trim()
+    const textFiltered = text
+      ? rawNodes.filter((n) => (n.label || n.name || '').toLowerCase().includes(text))
+      : rawNodes
+    const total = textFiltered.length
+    const ranked = rankAndCap(textFiltered, rawEdges, NODE_CAP)
+    const rankedIds = new Set(ranked.map((n) => n.id))
+    const edges = rawEdges.filter((e) => rankedIds.has(e.source) && rankedIds.has(e.target))
+    return { overviewNodes: ranked, overviewEdges: edges, totalOverviewCount: total }
+  }, [rawOverviewGraph, overviewSearchText, phase])
+
+  const contextFilteredEdges = useMemo(() => {
+    const allowed = selectedOverviewNode ? CONTEXT_EDGE_TYPES[selectedOverviewNode.type] : null
+    if (!allowed) return overviewEdges
     return overviewEdges.filter((edge) => allowed.has(edge.type))
-  }, [edgeFilter, overviewEdges])
+  }, [selectedOverviewNode, overviewEdges])
 
   const transitionTo = useCallback((nextPhase, options = {}) => {
     setExiting(true)
     setHoveredNode(null)
     setSelectedOverviewNode(null)
+    setSelectedOverviewEdge(null)
     setTraceMode(false)
+    setTraceSourceNode(null)
+    setTracePath([])
+    setTraceTrails(null)
+    setOverviewSearchText('')
     setTimeout(() => {
-      if (options.categories !== undefined) setActiveCategories(options.categories)
+      if (options.scope !== undefined) setActiveScope(options.scope)
       if (options.focusNode !== undefined) setFocusNode(options.focusNode)
       if (options.detailNode !== undefined) setDetailNode(options.detailNode)
       setPhase(nextPhase)
@@ -183,16 +288,47 @@ export default function App() {
     }, 320)
   }, [])
 
-  const handleExplore = useCallback((categories) => transitionTo('globe', { categories }), [transitionTo])
+  const handleExplore = useCallback((scope) => transitionTo('globe', { scope }), [transitionTo])
   const handleNodeClick = useCallback((node) => {
     if (!node) {
-      setDetailNode(null)
+      if (!traceSourceNode) setDetailNode(null)
+      return
+    }
+    // When trace mode is active and a second node is clicked, fetch the trail
+    if (traceSourceNode && node.id !== traceSourceNode.id) {
+      setTraceLoading(true)
+      setTraceTrails(null)
+      axios.get(`${API_BASE}/graph/money-trail-details`, {
+        params: { donor_id: traceSourceNode.id, recipient_id: node.id, max_hops: 5 },
+      }).then((response) => {
+        const trails = response.data || []
+        setTraceTrails(trails)
+        setTracePath(trails[0]?.path || [])
+      }).catch(() => {
+        setTraceTrails([])
+        setTracePath([])
+      }).finally(() => {
+        setTraceLoading(false)
+        setTraceSourceNode(null)
+      })
       return
     }
     transitionTo('focus', { focusNode: node, detailNode: node })
-  }, [transitionTo])
+  }, [traceSourceNode, transitionTo])
+
+  const handleStartTrace = useCallback((node) => {
+    setTraceSourceNode(node)
+    setTraceTrails(null)
+    setTracePath([])
+  }, [])
   const handleOverviewNodeClick = useCallback((node) => {
     setSelectedOverviewNode((current) => (current?.id === node?.id ? null : node))
+    setSelectedOverviewEdge(null)
+    setTraceMode(false)
+  }, [])
+  const handleOverviewEdgeClick = useCallback((edge) => {
+    setSelectedOverviewEdge((current) => (current?.id === edge?.id ? null : edge))
+    if (edge) setSelectedOverviewNode(null)
     setTraceMode(false)
   }, [])
   const handleBackToOverview = useCallback(
@@ -200,9 +336,18 @@ export default function App() {
     [transitionTo],
   )
   const handleBackToFilter = useCallback(
-    () => transitionTo('filter', { focusNode: null, detailNode: null, categories: [] }),
+    () => transitionTo('filter', { focusNode: null, detailNode: null, scope: { categories: [], industries: [] } }),
     [transitionTo],
   )
+  const handleBack = useCallback(() => {
+    if (phase === 'focus') {
+      handleBackToOverview()
+      return
+    }
+    if (phase === 'globe') {
+      handleBackToFilter()
+    }
+  }, [phase, handleBackToFilter, handleBackToOverview])
   const handleNavigateTo = useCallback(
     (node) => transitionTo('focus', { focusNode: node, detailNode: node }),
     [transitionTo],
@@ -216,10 +361,12 @@ export default function App() {
   }, [allNodes, transitionTo, setQuery])
 
   const crumbLabel = useMemo(() => {
-    if (phase === 'globe') return activeCategories.map((category) => category.label).join(' + ')
+    if (phase === 'globe') {
+      return [...activeScope.categories, ...activeScope.industries].map((item) => item.label).join(' + ')
+    }
     if (phase === 'focus') return focusNode?.label || focusNode?.name || '...'
     return ''
-  }, [phase, activeCategories, focusNode])
+  }, [phase, activeScope, focusNode])
 
   return (
     <div className="globe-shell">
@@ -231,16 +378,19 @@ export default function App() {
               <polyline points="9 22 9 12 15 12 15 22" />
             </svg>
           </button>
+          <button className="home-btn" onClick={handleBack} title="Go back">
+            <span aria-hidden="true">←</span>
+          </button>
 
           <div className="logo">LobbyTrace <span>Political Influence Tracker</span></div>
 
           <nav className="globe-breadcrumb">
             <button className="crumb-btn" onClick={handleBackToFilter}>Filter</button>
-            {phase === 'focus' && activeCategories.length > 0 && (
+            {phase === 'focus' && activeScope.categories.length > 0 && (
               <>
                 <span className="crumb-sep">{'>'}</span>
                 <button className="crumb-btn" onClick={handleBackToOverview}>
-                  {activeCategories.map((category) => category.label).join(' + ')}
+                  {[...activeScope.categories, ...activeScope.industries].map((item) => item.label).join(' + ')}
                 </button>
               </>
             )}
@@ -276,25 +426,25 @@ export default function App() {
                   Sphere
                 </button>
               </div>
-              <div className="edge-filter-bar" role="tablist" aria-label="Edge type filter">
-                {EDGE_FILTERS.map((filter) => (
-                  <button
-                    key={filter.id}
-                    className={`edge-filter-btn${edgeFilter === filter.id ? ' active' : ''}`}
-                    onClick={() => {
-                      setEdgeFilter(filter.id)
-                      setSelectedOverviewNode(null)
-                    }}
-                  >
-                    {filter.label}
-                  </button>
-                ))}
-              </div>
+              <input
+                className="overview-refine-input"
+                type="search"
+                placeholder="Refine by name…"
+                value={overviewSearchText}
+                onChange={(e) => setOverviewSearchText(e.target.value)}
+                aria-label="Filter overview by name"
+              />
             </div>
           )}
 
           <div className="header-meta">
-            {overviewNodes.length > 0 ? `${overviewNodes.length} nodes · ${filteredOverviewEdges.length} edges` : ''}
+            {overviewNodes.length > 0 && phase === 'globe'
+              ? totalOverviewCount > NODE_CAP
+                ? `Top ${overviewNodes.length} of ${totalOverviewCount} · ${contextFilteredEdges.length} edges`
+                : `${overviewNodes.length} nodes · ${contextFilteredEdges.length} edges`
+              : overviewNodes.length > 0
+                ? `${overviewNodes.length} nodes · ${contextFilteredEdges.length} edges`
+                : ''}
           </div>
         </header>
       )}
@@ -314,21 +464,23 @@ export default function App() {
                 ? (
                   <FlowOverview
                     nodes={overviewNodes}
-                    edges={filteredOverviewEdges}
+                    edges={contextFilteredEdges}
                     selectedNodeId={selectedOverviewNode?.id || null}
+                    selectedEdgeId={selectedOverviewEdge?.id || null}
                     traceDepth={traceMode ? 3 : 1}
                     onNodeClick={handleOverviewNodeClick}
+                    onEdgeClick={handleOverviewEdgeClick}
                     onNodeHover={setHoveredNode}
                   />
                 )
-                : <Globe3D nodes={overviewNodes} edges={filteredOverviewEdges} onNodeClick={handleNodeClick} onNodeHover={setHoveredNode} />
+                : <Globe3D nodes={overviewNodes} edges={contextFilteredEdges} onNodeClick={handleNodeClick} onNodeHover={setHoveredNode} />
             ) : (
               <div className="globe-loading"><div className="globe-spinner" /><span>Building overview...</span></div>
             )}
 
             <div className="globe-hint">
               {overviewMode === 'flow'
-                ? 'Flow view groups entities by type and the filter bar narrows the story to money, lobbying, bills, or votes. Click any node to open its web.'
+                ? 'Click a node to highlight its flows. Click a line to inspect the money or influence behind it.'
                 : 'Sphere view is still available if you want the 3D overview. Drag to rotate, scroll to zoom, click a node to open its web.'}
             </div>
 
@@ -340,46 +492,22 @@ export default function App() {
               </div>
             )}
 
-            {overviewMode === 'flow' && selectedOverviewNode && (
-              <aside className="overview-selection-panel">
-                <div className="overview-selection-panel__eyebrow">Selection</div>
-                <div className="overview-selection-panel__title">
-                  {selectedOverviewNode.label || selectedOverviewNode.name || selectedOverviewNode.id}
-                </div>
-                <div className="overview-selection-panel__meta">
-                  {String(selectedOverviewNode.type || 'entity').replace('_', ' ')}
-                  {selectedOverviewNode.policy_area ? ` · ${selectedOverviewNode.policy_area}` : ''}
-                  {selectedOverviewNode.firm ? ` · ${selectedOverviewNode.firm}` : ''}
-                </div>
-                <p className="overview-selection-panel__body">
-                  {traceMode
-                    ? 'Trace mode expands the selected entity into a multi-hop path so you can follow influence through intermediaries before opening the full web.'
-                    : 'This highlight shows the direct flow currently visible in the overview. Trace the path if you want to follow influence through intermediaries first.'}
-                </p>
-                <div className="overview-selection-panel__actions">
-                  <button
-                    className="overview-selection-panel__secondary"
-                    onClick={() => setTraceMode((current) => !current)}
-                  >
-                    {traceMode ? 'Hide Influence Path' : 'Trace Influence Path'}
-                  </button>
-                  <button
-                    className="overview-selection-panel__primary"
-                    onClick={() => handleNodeClick(selectedOverviewNode)}
-                  >
-                    Explore Full Connections
-                  </button>
-                  <button
-                    className="overview-selection-panel__secondary overview-selection-panel__secondary--ghost"
-                    onClick={() => {
-                      setSelectedOverviewNode(null)
-                      setTraceMode(false)
-                    }}
-                  >
-                    Clear Highlight
-                  </button>
-                </div>
-              </aside>
+            {overviewMode === 'flow' && (selectedOverviewNode || selectedOverviewEdge) && (
+              <SelectionPanel
+                selectedNode={selectedOverviewNode}
+                selectedEdge={selectedOverviewEdge}
+                nodes={overviewNodes}
+                edges={contextFilteredEdges}
+                traceMode={traceMode}
+                onToggleTrace={() => setTraceMode((current) => !current)}
+                onExploreNode={handleNodeClick}
+                onNavigateTo={handleNavigateTo}
+                onClear={() => {
+                  setSelectedOverviewNode(null)
+                  setSelectedOverviewEdge(null)
+                  setTraceMode(false)
+                }}
+              />
             )}
           </div>
         </div>
@@ -388,6 +516,15 @@ export default function App() {
       {phase === 'focus' && (
         <div className={`phase-wrap focus-phase${exiting ? ' phase-exit' : ''}`}>
           <div className="focus-graph">
+            {(traceSourceNode || traceTrails !== null || traceLoading) && (
+              <TraceBar
+                sourceNode={traceSourceNode}
+                trails={traceTrails}
+                loading={traceLoading}
+                onCancel={() => { setTraceSourceNode(null); setTraceTrails(null); setTracePath([]) }}
+                onClear={() => { setTraceTrails(null); setTracePath([]) }}
+              />
+            )}
             {overviewNodes.length > 0 ? (
               <NetworkGraph
                 nodes={overviewNodes}
@@ -397,13 +534,15 @@ export default function App() {
                 centerNodeId={focusNode?.id || null}
                 onNodeClick={handleNodeClick}
                 onNodeHover={() => {}}
-                highlightPath={[]}
+                highlightPath={tracePath}
               />
             ) : (
               <div className="globe-loading"><div className="globe-spinner" /><span>Building web...</span></div>
             )}
             <div className="globe-hint">
-              Showing {Math.max(0, overviewNodes.length - 1)} connections · Click any node to explore its web
+              {traceSourceNode
+                ? `Tracing from ${traceSourceNode.label || traceSourceNode.name} — click any node to trace the path`
+                : `Showing ${Math.max(0, overviewNodes.length - 1)} connections · Click any node to explore its web`}
             </div>
           </div>
 
@@ -414,12 +553,180 @@ export default function App() {
               edges={allEdges}
               onClose={() => setDetailNode(null)}
               onNavigateTo={handleNavigateTo}
+              onStartTrace={handleStartTrace}
             />
           </div>
         </div>
       )}
     </div>
   )
+}
+
+function SelectionPanel({
+  selectedNode,
+  selectedEdge,
+  nodes,
+  edges,
+  traceMode,
+  onToggleTrace,
+  onExploreNode,
+  onNavigateTo,
+  onClear,
+}) {
+  const nodeMap = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes])
+  const selectedConnections = useMemo(() => {
+    if (!selectedNode) return []
+    return edges
+      .filter((edge) => edge.source === selectedNode.id || edge.target === selectedNode.id)
+      .sort((a, b) => edgeSortScore(b) - edgeSortScore(a))
+  }, [edges, selectedNode])
+
+  const moneyConnections = selectedConnections.filter((edge) => edge.type === 'DONATED_TO' || edge.type === 'PAID_TO_LOBBY')
+  const billConnections = selectedConnections.filter((edge) => ['INFLUENCES_BILL', 'BACKS_BILL', 'HAS_REPORT', 'VOTED_FOR', 'VOTED_AGAINST', 'ABSTAINED'].includes(edge.type))
+  const namedDonorConnections = selectedConnections.filter((edge) => {
+    const source = nodeMap.get(edge.source)
+    const target = nodeMap.get(edge.target)
+    return source?.type === 'donor' || target?.type === 'donor' || edge.donor_name
+  })
+
+  if (selectedEdge) {
+    const source = nodeMap.get(selectedEdge.source)
+    const target = nodeMap.get(selectedEdge.target)
+    const isMoney = selectedEdge.amount || selectedEdge.type === 'DONATED_TO' || selectedEdge.type === 'PAID_TO_LOBBY'
+    const sourceLabel = source?.label || source?.name || selectedEdge.source
+    const targetLabel = target?.label || target?.name || selectedEdge.target
+
+    return (
+      <aside className="overview-selection-panel">
+        <PanelHeader eyebrow="Selected flow" title={`${sourceLabel} → ${targetLabel}`} meta={selectedEdge.type?.replaceAll('_', ' ')} onClear={onClear} />
+        <div className="selection-metric-grid">
+          <Metric label={isMoney ? 'Money' : 'Weight'} value={selectedEdge.amount ? formatMoney(selectedEdge.amount) : selectedEdge.weight?.toFixed?.(1) || 'Linked'} />
+          <Metric label="Source" value={selectedEdge.source_dataset || 'Graph'} />
+        </div>
+        <ConnectionFact label="Purpose" value={selectedEdge.purpose || selectedEdge.description || selectedEdge.details} />
+        <ConnectionFact label="Issue" value={selectedEdge.issue_area || selectedEdge.report_type} />
+        <ConnectionFact label="Date" value={selectedEdge.date || selectedEdge.filing_date} />
+        <ConnectionFact label="Named donor" value={selectedEdge.donor_name} />
+        <ConnectionFact label="Employer" value={selectedEdge.donor_employer || selectedEdge.via_committee_name} />
+        <ConnectionFact label="Record ID" value={selectedEdge.source_record_id} />
+        <div className="overview-selection-panel__actions">
+          {source && <button className="overview-selection-panel__secondary" onClick={() => onNavigateTo?.(source)}>Open source</button>}
+          {target && <button className="overview-selection-panel__primary" onClick={() => onNavigateTo?.(target)}>Open target</button>}
+        </div>
+      </aside>
+    )
+  }
+
+  if (!selectedNode) return null
+
+  return (
+    <aside className="overview-selection-panel">
+      <PanelHeader
+        eyebrow="Selected entity"
+        title={selectedNode.label || selectedNode.name || selectedNode.id}
+        meta={[
+          String(selectedNode.type || 'entity').replace('_', ' '),
+          selectedNode.policy_area,
+          selectedNode.firm,
+          selectedNode.industry,
+        ].filter(Boolean).join(' · ')}
+        onClear={onClear}
+      />
+      <div className="selection-metric-grid">
+        <Metric label="Connections" value={selectedConnections.length.toLocaleString()} />
+        <Metric label="Money flows" value={moneyConnections.length.toLocaleString()} />
+        <Metric label="Bill links" value={billConnections.length.toLocaleString()} />
+        <Metric label="Named donors" value={namedDonorConnections.length.toLocaleString()} />
+      </div>
+      <ConnectionList title="Money and gifts" edges={moneyConnections} nodeMap={nodeMap} selectedNode={selectedNode} onNavigateTo={onNavigateTo} />
+      <ConnectionList title="Bills and influence" edges={billConnections} nodeMap={nodeMap} selectedNode={selectedNode} onNavigateTo={onNavigateTo} />
+      <ConnectionList title="Named individual donors" edges={namedDonorConnections} nodeMap={nodeMap} selectedNode={selectedNode} onNavigateTo={onNavigateTo} />
+      <div className="overview-selection-panel__actions">
+        <button className="overview-selection-panel__secondary" onClick={onToggleTrace}>
+          {traceMode ? 'Hide influence path' : 'Trace influence path'}
+        </button>
+        <button className="overview-selection-panel__primary" onClick={() => onExploreNode?.(selectedNode)}>
+          Open full web
+        </button>
+      </div>
+    </aside>
+  )
+}
+
+function PanelHeader({ eyebrow, title, meta, onClear }) {
+  return (
+    <>
+      <div className="overview-selection-panel__topline">
+        <div className="overview-selection-panel__eyebrow">{eyebrow}</div>
+        <button className="overview-selection-panel__clear" onClick={onClear} aria-label="Clear selection">×</button>
+      </div>
+      <div className="overview-selection-panel__title">{title}</div>
+      {meta && <div className="overview-selection-panel__meta">{meta}</div>}
+    </>
+  )
+}
+
+function Metric({ label, value }) {
+  return (
+    <div className="selection-metric">
+      <strong>{value}</strong>
+      <span>{label}</span>
+    </div>
+  )
+}
+
+function ConnectionFact({ label, value }) {
+  if (!value) return null
+  return (
+    <div className="connection-fact">
+      <span>{label}</span>
+      <strong>{value}</strong>
+    </div>
+  )
+}
+
+function ConnectionList({ title, edges, nodeMap, selectedNode, onNavigateTo }) {
+  if (!edges.length) return null
+  return (
+    <div className="selection-list">
+      <div className="selection-list__title">{title}</div>
+      {edges.slice(0, 8).map((edge) => {
+        const otherId = edge.source === selectedNode.id ? edge.target : edge.source
+        const other = nodeMap.get(otherId)
+        const label = other?.label || other?.name || otherId
+        const amount = edge.amount ? formatMoney(edge.amount) : null
+        return (
+          <button key={edge.id} className="selection-list__row" onClick={() => other && onNavigateTo?.(other)}>
+            <span>
+              <strong>{label}</strong>
+              <small>{[edge.type?.replaceAll('_', ' '), edge.issue_area, edge.date || edge.filing_date].filter(Boolean).join(' · ')}</small>
+            </span>
+            {amount && <em>{amount}</em>}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+function edgeSortScore(edge) {
+  const typeWeight = {
+    DONATED_TO: 10,
+    PAID_TO_LOBBY: 10,
+    INFLUENCES_BILL: 8,
+    BACKS_BILL: 8,
+    LOBBIED_FOR: 7,
+    TARGETS: 6,
+  }[edge.type] || 1
+  return typeWeight * 1_000_000 + Number(edge.amount || 0)
+}
+
+function formatMoney(value) {
+  const amount = Number(value || 0)
+  if (!amount) return ''
+  if (Math.abs(amount) >= 1_000_000) return `$${(amount / 1_000_000).toFixed(1)}M`
+  if (Math.abs(amount) >= 1_000) return `$${Math.round(amount / 1_000)}K`
+  return `$${amount.toLocaleString()}`
 }
 
 function GlobeLegend({ nodes }) {

@@ -53,13 +53,13 @@ const EDGE_COLORS = {
   ABSTAINED: '#94a3b8',
 }
 
-const COLUMN_WIDTH = 250
-const COLUMN_GAP = 38
-const ROW_HEIGHT = 64
-const CARD_WIDTH = 210
-const CARD_HEIGHT = 42
-const PADDING_X = 36
-const PADDING_Y = 56
+const COLUMN_WIDTH = 292
+const COLUMN_GAP = 64
+const ROW_HEIGHT = 78
+const CARD_WIDTH = 236
+const CARD_HEIGHT = 48
+const PADDING_X = 42
+const PADDING_Y = 64
 const MAX_EDGE_COUNT = 140
 const MAX_IDLE_EDGE_COUNT = 72
 
@@ -100,8 +100,10 @@ export default function FlowOverview({
   nodes = [],
   edges = [],
   selectedNodeId = null,
+  selectedEdgeId = null,
   traceDepth = 1,
   onNodeClick,
+  onEdgeClick,
   onNodeHover,
 }) {
   const { positionedNodes, visibleEdges, width, height, columns } = useMemo(() => {
@@ -120,6 +122,12 @@ export default function FlowOverview({
             scopedNodeIds.add(edge.source)
             scopedNodeIds.add(edge.target)
             nextFrontier.add(edge.target)
+          }
+          if (frontier.has(edge.target)) {
+            scopedEdges.push(edge)
+            scopedNodeIds.add(edge.source)
+            scopedNodeIds.add(edge.target)
+            nextFrontier.add(edge.source)
           }
         })
         frontier = nextFrontier
@@ -278,7 +286,8 @@ export default function FlowOverview({
             const target = positionMap.get(edge.target)
             if (!source || !target) return null
 
-            const isHighlighted = selectionState.highlightedEdgeIds.has(edge.id)
+            const isSelectedEdge = selectedEdgeId === edge.id
+            const isHighlighted = isSelectedEdge || selectionState.highlightedEdgeIds.has(edge.id)
             const isVisible = selectedNodeId ? isHighlighted : selectionState.highlightedEdgeIds.has(edge.id)
             if (!isVisible) return null
 
@@ -286,7 +295,7 @@ export default function FlowOverview({
             const startY = source.y + CARD_HEIGHT / 2
             const endX = target.x
             const endY = target.y + CARD_HEIGHT / 2
-            const curve = Math.max(48, Math.abs(endX - startX) * 0.4)
+            const curve = Math.max(72, Math.abs(endX - startX) * 0.46)
             const path = `M ${startX} ${startY} C ${startX + curve} ${startY}, ${endX - curve} ${endY}, ${endX} ${endY}`
 
             return (
@@ -295,9 +304,14 @@ export default function FlowOverview({
                 d={path}
                 fill="none"
                 stroke={EDGE_COLORS[edge.type] || '#6b7280'}
-                strokeWidth={isHighlighted ? Math.max(1.6, Math.min(4.8, (edge.weight || 1) * 1.05)) : Math.max(1, Math.min(2.4, (edge.weight || 1) * 0.56))}
-                strokeOpacity={selectedNodeId ? 0.84 : edge.amount ? 0.16 : 0.1}
+                strokeWidth={isSelectedEdge ? Math.max(2.4, Math.min(6.2, (edge.weight || 1) * 1.3)) : isHighlighted ? Math.max(1.6, Math.min(4.8, (edge.weight || 1) * 1.05)) : Math.max(1, Math.min(2.4, (edge.weight || 1) * 0.56))}
+                strokeOpacity={isSelectedEdge ? 1 : selectedNodeId ? 0.84 : edge.amount ? 0.16 : 0.1}
                 markerEnd={`url(#flow-arrow-${edge.type})`}
+                className="flow-overview__edge"
+                onClick={(event) => {
+                  event.stopPropagation()
+                  onEdgeClick?.(edge)
+                }}
               />
             )
           })}
