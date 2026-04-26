@@ -42,9 +42,6 @@ postgres_data/
 .DS_Store
 Thumbs.db
 
-# Local tool config
-.claude/
-
 # Logs
 *.log
 logs/
