@@ -363,7 +363,7 @@ export default function App() {
       if (options.detailNode !== undefined) setDetailNode(options.detailNode)
       setPhase(nextPhase)
       setExiting(false)
-    }, 150)
+    }, 200)
   }, [])
 
   const handleExplore = useCallback((scope) => transitionTo('globe', { scope }), [transitionTo])
