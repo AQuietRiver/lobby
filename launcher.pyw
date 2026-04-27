@@ -23,6 +23,7 @@ POSTGRES_STARTUP_TIMEOUT_SECONDS = 90
 
 BACKEND_PORT = 8081
 FRONTEND_PORT = 5173
+PREVIEW_PORT  = 4173
 
 BG = "#07101d"
 PANEL = "#0d1728"
@@ -52,6 +53,7 @@ class LobbyTraceLauncher(tk.Tk):
         self._backend_proc = None
         self._frontend_proc = None
         self._postgres_proc = None
+        self._preview_proc  = None
         self._running = True
         self._postgres_ready = threading.Event()
 
@@ -105,6 +107,8 @@ class LobbyTraceLauncher(tk.Tk):
         action_bar.pack(side="right", padx=16, pady=14)
         self._btn_open = self._make_btn(action_bar, "Open App", self._open_browser, ACCENT)
         self._btn_open.pack(side="left", padx=(0, 8))
+        self._btn_preview = self._make_btn(action_bar, "Preview Build", self._start_preview, TEAL)
+        self._btn_preview.pack(side="left", padx=(0, 8))
         self._btn_restart = self._make_btn(action_bar, "Restart", self._restart_all, PANEL_SOFT)
         self._btn_restart.pack(side="left", padx=(0, 8))
         self._btn_refresh_data = self._make_btn(action_bar, "Refresh Data", self._refresh_data, GREEN)
@@ -124,6 +128,12 @@ class LobbyTraceLauncher(tk.Tk):
             f"Vite on port {FRONTEND_PORT}",
             TEAL,
         )
+        self._preview_dot, self._preview_state = self._make_status_card(
+            status_grid,
+            "Preview",
+            "Idle",
+            ACCENT,
+        )
         self._refresh_dot, self._refresh_state = self._make_status_card(
             status_grid,
             "Data Refresh",
@@ -139,6 +149,7 @@ class LobbyTraceLauncher(tk.Tk):
 
         self._log_backend = self._make_log_tab(notebook, "Backend")
         self._log_frontend = self._make_log_tab(notebook, "Frontend")
+        self._log_preview = self._make_log_tab(notebook, "Preview")
 
         style = ttk.Style()
         style.theme_use("default")
@@ -476,9 +487,96 @@ class LobbyTraceLauncher(tk.Tk):
 
         threading.Thread(target=_poll, daemon=True).start()
 
+    def _start_preview(self):
+        self._btn_preview.configure(state="disabled", text="Building...")
+        self._preview_dot.configure(fg=YELLOW)
+        self._preview_state.configure(text="Building...", fg=YELLOW)
+        self._append_log(self._log_preview, "\n-- Starting production build --\n", "info")
+        threading.Thread(target=self._do_preview, daemon=True).start()
+
+    def _do_preview(self):
+        # Kill any existing preview process
+        if self._preview_proc and self._preview_proc.poll() is None:
+            try:
+                self._preview_proc.terminate()
+                self._preview_proc.wait(timeout=5)
+            except Exception:
+                pass
+        self._preview_proc = None
+
+        # Kill port 4173 if something else holds it
+        try:
+            out = subprocess.check_output(
+                f'netstat -ano | findstr ":{PREVIEW_PORT} "',
+                shell=True, text=True, stderr=subprocess.DEVNULL,
+            )
+            for line in out.strip().splitlines():
+                parts = line.split()
+                if parts and parts[-1].isdigit():
+                    subprocess.run(["taskkill", "/F", "/PID", parts[-1]], capture_output=True)
+        except Exception:
+            pass
+
+        node_path = self._find_node()
+        npm = str(node_path / "npm.cmd") if node_path else "npm"
+        env = {**os.environ, "VITE_API_TARGET": f"http://localhost:{BACKEND_PORT}"}
+
+        # Step 1 — build
+        build_proc = subprocess.Popen(
+            [npm, "run", "build"],
+            cwd=str(FRONTEND_DIR),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+            env=env,
+        )
+        for line in build_proc.stdout:
+            self._append_log(self._log_preview, line)
+        build_proc.wait()
+
+        if build_proc.returncode != 0:
+            self.after(0, lambda: self._preview_dot.configure(fg=RED))
+            self.after(0, lambda: self._preview_state.configure(text="Build failed", fg=RED))
+            self.after(0, lambda: self._btn_preview.configure(state="normal", text="Preview Build"))
+            return
+
+        self._append_log(self._log_preview, "\n-- Build complete, starting preview server --\n", "ok")
+        self.after(0, lambda: self._preview_state.configure(text="Starting server...", fg=YELLOW))
+        self.after(0, lambda: self._btn_preview.configure(text="Previewing..."))
+
+        # Step 2 — serve production build
+        proc = subprocess.Popen(
+            [npm, "run", "preview", "--", "--port", str(PREVIEW_PORT), "--strictPort"],
+            cwd=str(FRONTEND_DIR),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+            env=env,
+        )
+        self._preview_proc = proc
+
+        for line in proc.stdout:
+            line = line.rstrip()
+            self._append_log(self._log_preview, f"{line}\n")
+            if str(PREVIEW_PORT) in line and ("localhost" in line.lower() or "local:" in line.lower()):
+                self.after(0, lambda: self._preview_dot.configure(fg=GREEN))
+                self.after(0, lambda: self._preview_state.configure(
+                    text=f"Ready on port {PREVIEW_PORT}", fg=GREEN))
+                self.after(0, lambda: self._btn_preview.configure(
+                    state="normal", text="Preview Build"))
+                import webbrowser
+                self.after(200, lambda: webbrowser.open(f"http://localhost:{PREVIEW_PORT}"))
+
+        if self._running:
+            self.after(0, lambda: self._preview_dot.configure(fg=RED))
+            self.after(0, lambda: self._preview_state.configure(text="Stopped", fg=RED))
+            self.after(0, lambda: self._btn_preview.configure(state="normal", text="Preview Build"))
+
     def _on_close(self):
         self._running = False
-        for proc in (self._backend_proc, self._frontend_proc, self._postgres_proc):
+        for proc in (self._backend_proc, self._frontend_proc, self._postgres_proc, self._preview_proc):
             if proc and proc.poll() is None:
                 try:
                     proc.terminate()
