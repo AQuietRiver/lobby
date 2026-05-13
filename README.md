@@ -181,6 +181,18 @@ launcher.pyw           Windows GUI launcher (starts both processes, streams logs
 
 ## Setup
 
+Normal user installs do not need API keys. The backend loads `backend/graph_data.json` on startup and can update it from a hosted snapshot.
+
+For a packaged/user runtime, configure:
+
+```env
+LOBBYTRACE_SNAPSHOT_URL=https://your-domain.example/graph_data.json
+LOBBYTRACE_AUTO_REFRESH_SNAPSHOT=true
+LOBBYTRACE_ENABLE_LOCAL_INGESTION=false
+```
+
+For an admin/developer machine that runs ingestion locally, set `LOBBYTRACE_ENABLE_LOCAL_INGESTION=true` and add API keys in `backend/.env`.
+
 **Backend**
 
 ```bash
@@ -230,6 +242,11 @@ On Windows, `launcher.pyw` starts both processes in a single GUI with a log view
 ---
 
 ## Data Pipeline
+
+Normal user refreshes do not run this pipeline. They download a prebuilt
+`graph_data.json` snapshot from `LOBBYTRACE_SNAPSHOT_URL`. Run the pipeline only
+on your private admin/build machine, then publish the generated
+`backend/graph_data.json` to your update host.
 
 Run ingestion (takes 15–45 minutes depending on scope and network):
 
@@ -283,9 +300,10 @@ GET  /members/                       Filter representatives by chamber, party, s
 GET  /organizations/                 Filter organizations by industry or LLC flag
 GET  /search/                        Full-text search across all active graph nodes
 
-POST /admin/refresh                  Trigger pipeline re-run and graph rebuild
-GET  /admin/status                   Pipeline state and live graph statistics
-GET  /health                         Database and source freshness check
+POST /admin/refresh                  Download latest snapshot, or local ingestion if enabled
+POST /admin/refresh-local            Developer/admin pipeline refresh when explicitly enabled
+GET  /admin/status                   Refresh state and live graph statistics
+GET  /health                         App, graph, and source freshness check
 ```
 
 ---

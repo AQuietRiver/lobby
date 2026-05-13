@@ -52,3 +52,12 @@ data/raw/
 backend/graph_data.json
 Lobby.zip
 Lobbyist info/
+
+# PostgreSQL runtime files — never commit these
+.postgres/**/postmaster.pid
+.postgres/**/postmaster.opts
+.postgres/**/base/
+.postgres/**/global/
+.postgres/**/pg_wal/
+.postgres/**/pg_xact/
+.postgres/**/pg_log/

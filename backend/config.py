@@ -16,6 +16,9 @@ class Settings(BaseSettings):
     sec_user_agent: str = "LobbyTrace/1.0 (admin@example.com)"
     # Optional: OpenSecrets live API key (currently only local-export mode is used)
     opensecrets_api_key: str = ""
+    lobbytrace_snapshot_url: str = ""
+    lobbytrace_enable_local_ingestion: bool = False
+    lobbytrace_auto_refresh_snapshot: bool = True
     debug: bool = True
     cors_origins: str = "http://localhost:5173"
 

@@ -5,6 +5,7 @@ fallbacks to keep local development resilient.
 """
 import asyncio
 import json
+import os
 import pathlib
 from contextlib import asynccontextmanager
 
@@ -28,8 +29,9 @@ GRAPH_DATA_PATH = pathlib.Path(__file__).parent / "graph_data.json"
 SOURCE_STATUS_PATH = pathlib.Path(__file__).parent.parent / "data" / "logs" / "source_status.json"
 
 limiter = Limiter(key_func=get_remote_address, default_limits=["120/minute"])
-_DB_STARTUP_RETRIES = 12
-_DB_STARTUP_RETRY_DELAY_SECONDS = 5
+_DB_STARTUP_RETRIES = int(os.environ.get("LOBBYTRACE_DB_STARTUP_RETRIES", "12"))
+_DB_STARTUP_RETRY_DELAY_SECONDS = int(os.environ.get("LOBBYTRACE_DB_STARTUP_RETRY_DELAY_SECONDS", "5"))
+_SKIP_DB_STARTUP = os.environ.get("LOBBYTRACE_SKIP_DB", "").lower() in {"1", "true", "yes"}
 
 
 def _load_graph_file() -> dict | None:
@@ -47,6 +49,10 @@ def _has_file_only_enrichment(graph_data: dict, db_stats: dict) -> bool:
 
 
 async def _try_load_graph_from_db_with_retries() -> tuple[dict[str, int] | None, Exception | None]:
+    if _SKIP_DB_STARTUP:
+        log.info("Skipping PostgreSQL graph load because LOBBYTRACE_SKIP_DB is enabled")
+        return None, None
+
     last_exc: Exception | None = None
     for attempt in range(1, _DB_STARTUP_RETRIES + 1):
         try:
@@ -101,25 +107,34 @@ async def lifespan(app: FastAPI):
         load_graph_from_data(MOCK_NODES, MOCK_EDGES)
         log.warning("No graph data found — using mock data")
 
-    # Schedule daily auto-refresh (runs 24 h after startup, then every 24 h)
+    # Schedule daily snapshot refresh for packaged installs.
     async def _daily_refresh_loop():
-        from routers.admin import _run_pipeline_and_rebuild
+        from routers.admin import _download_snapshot_and_reload, _run_pipeline_and_rebuild
         while True:
             await asyncio.sleep(24 * 3600)
-            log.info("Starting scheduled daily data refresh")
-            await _run_pipeline_and_rebuild(
-                congress=119, fec_cycle=2026, fec_committees=100, votes_per_member=50
-            )
+            if settings.lobbytrace_enable_local_ingestion:
+                log.info("Starting scheduled local ingestion refresh")
+                await _run_pipeline_and_rebuild(
+                    congress=119, fec_cycle=2026, fec_committees=100, votes_per_member=50
+                )
+            elif settings.lobbytrace_auto_refresh_snapshot and settings.lobbytrace_snapshot_url:
+                log.info("Starting scheduled snapshot refresh")
+                await _download_snapshot_and_reload()
 
-    refresh_task = asyncio.create_task(_daily_refresh_loop())
+    refresh_task = None
+    if settings.lobbytrace_enable_local_ingestion or (
+        settings.lobbytrace_auto_refresh_snapshot and settings.lobbytrace_snapshot_url
+    ):
+        refresh_task = asyncio.create_task(_daily_refresh_loop())
 
     yield
 
-    refresh_task.cancel()
-    try:
-        await refresh_task
-    except asyncio.CancelledError:
-        pass
+    if refresh_task:
+        refresh_task.cancel()
+        try:
+            await refresh_task
+        except asyncio.CancelledError:
+            pass
 
 
 app = FastAPI(
@@ -174,14 +189,20 @@ async def health():
 
     stats = get_graph_stats()
 
+    app_ok = db_ok or stats.get("node_count", 0) > 0
+
     return {
-        "status": "ok" if db_ok else "degraded",
+        "status": "ok" if app_ok else "degraded",
         "version": "0.1.0",
         "database": {"connected": db_ok},
         "graph": {
             "updated_at": graph_updated_at,
             "nodes": stats.get("node_count", 0),
             "edges": stats.get("edge_count", 0),
+        },
+        "data": {
+            "snapshot_configured": bool(settings.lobbytrace_snapshot_url),
+            "local_ingestion_enabled": settings.lobbytrace_enable_local_ingestion,
         },
         "sources": {
             "unitedstates_legislators": source_status.get("unitedstates_legislators"),
